@@ -43,10 +43,14 @@ function updateUI(user) {
     userEmailEl.textContent = user.email;
     passwordInput.value = "";
     showMessage("");
+    loadEntries();
   } else {
     appView.classList.add("hidden");
     authView.classList.remove("hidden");
     userEmailEl.textContent = "";
+    allEntries = [];
+    renderCalendar();
+    renderDayEntries();
   }
 }
 
@@ -353,6 +357,10 @@ entryForm.addEventListener("submit", async (event) => {
     showEntryMessage("Entry saved!", "success");
     entryNoteInput.value = "";
     renderDynamicFields();
+    selectedDate = newEntry.entry_date;
+    const [y, m] = newEntry.entry_date.split("-").map(Number);
+    currentMonth = new Date(y, m - 1, 1);
+    await loadEntries();
   } catch (err) {
     showEntryMessage(err.message || "Connection error.", "error");
   } finally {
@@ -364,5 +372,277 @@ entryForm.addEventListener("submit", async (event) => {
 entryDateInput.value = getTodayLocal();
 populateCategories();
 renderDynamicFields();
+
+// --- Day 2 (part 2): Fetch entries, calendar, filters & delete ---
+const prevMonthBtn = document.getElementById("prev-month-btn");
+const nextMonthBtn = document.getElementById("next-month-btn");
+const monthLabel = document.getElementById("month-label");
+const categoryFiltersEl = document.getElementById("category-filters");
+const calendarGrid = document.getElementById("calendar-grid");
+const selectedDateLabel = document.getElementById("selected-date-label");
+const dayEntriesList = document.getElementById("day-entries-list");
+
+let allEntries = [];
+let activeFilter = "all";
+let selectedDate = getTodayLocal();
+let currentMonth = new Date();
+currentMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
+
+function formatDateKey(year, monthIndex, day) {
+  const m = String(monthIndex + 1).padStart(2, "0");
+  const d = String(day).padStart(2, "0");
+  return `${year}-${m}-${d}`;
+}
+
+function getFilteredEntries() {
+  if (activeFilter === "all") return allEntries;
+  return allEntries.filter((entry) => entry.category === activeFilter);
+}
+
+function formatDetails(details) {
+  if (!details || typeof details !== "object") return "";
+  const parts = [];
+
+  if (details.title) parts.push(details.title);
+  if (details.summit) parts.push(details.summit);
+  if (details.topic) parts.push(details.topic);
+  if (details.language_name) parts.push(details.language_name);
+  if (details.duration_min !== undefined) parts.push(`${details.duration_min} min`);
+  if (details.pages !== undefined) parts.push(`${details.pages} pages`);
+  if (details.distance_km !== undefined) parts.push(`${details.distance_km} km`);
+  if (Array.isArray(details.muscles) && details.muscles.length > 0) {
+    parts.push(details.muscles.join(", "));
+  }
+  if (details.top_weight_kg !== undefined) parts.push(`Top: ${details.top_weight_kg} kg`);
+  if (details.rating !== undefined) parts.push(`${details.rating}/10`);
+  if (details.finished_book === true) parts.push("Finished a book");
+
+  return parts.join(" • ");
+}
+
+function renderFilterChips() {
+  categoryFiltersEl.innerHTML = "";
+
+  const allBtn = document.createElement("button");
+  allBtn.type = "button";
+  allBtn.className = "chip filter-chip" + (activeFilter === "all" ? " active" : "");
+  allBtn.textContent = "All";
+  allBtn.addEventListener("click", () => {
+    activeFilter = "all";
+    renderFilterChips();
+    renderCalendar();
+    renderDayEntries();
+  });
+  categoryFiltersEl.appendChild(allBtn);
+
+  for (const [key, config] of Object.entries(CATEGORIES)) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip filter-chip" + (activeFilter === key ? " active" : "");
+
+    const dot = document.createElement("span");
+    dot.className = "chip-dot";
+    dot.style.backgroundColor = config.color;
+
+    const label = document.createElement("span");
+    label.textContent = config.label;
+
+    btn.appendChild(dot);
+    btn.appendChild(label);
+    btn.addEventListener("click", () => {
+      activeFilter = key;
+      renderFilterChips();
+      renderCalendar();
+      renderDayEntries();
+    });
+
+    categoryFiltersEl.appendChild(btn);
+  }
+}
+
+function renderCalendar() {
+  const year = currentMonth.getFullYear();
+  const monthIndex = currentMonth.getMonth();
+  const todayKey = getTodayLocal();
+
+  monthLabel.textContent = currentMonth.toLocaleString("en-US", {
+    month: "long",
+    year: "numeric",
+  });
+
+  // Group filtered entries by date (YYYY-MM-DD)
+  const categoriesByDate = {};
+  for (const entry of getFilteredEntries()) {
+    if (!categoriesByDate[entry.entry_date]) {
+      categoriesByDate[entry.entry_date] = new Set();
+    }
+    categoriesByDate[entry.entry_date].add(entry.category);
+  }
+
+  calendarGrid.innerHTML = "";
+
+  // Convert JS weekday (Sun=0..Sat=6) to Mon=0..Sun=6
+  const firstDayOffset = (new Date(year, monthIndex, 1).getDay() + 6) % 7;
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+
+  for (let i = 0; i < firstDayOffset; i++) {
+    const emptyCell = document.createElement("div");
+    emptyCell.className = "calendar-day empty";
+    calendarGrid.appendChild(emptyCell);
+  }
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dateKey = formatDateKey(year, monthIndex, day);
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "calendar-day";
+
+    if (dateKey === todayKey) cell.classList.add("today");
+    if (dateKey === selectedDate) cell.classList.add("selected");
+
+    const dayNumber = document.createElement("span");
+    dayNumber.textContent = String(day);
+    cell.appendChild(dayNumber);
+
+    const dotsDiv = document.createElement("div");
+    dotsDiv.className = "dots";
+
+    if (categoriesByDate[dateKey]) {
+      const cats = Array.from(categoriesByDate[dateKey]).slice(0, 4);
+      for (const cat of cats) {
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        dot.style.backgroundColor = CATEGORIES[cat]?.color || "#8b949e";
+        dotsDiv.appendChild(dot);
+      }
+    }
+
+    cell.appendChild(dotsDiv);
+    cell.addEventListener("click", () => {
+      selectedDate = dateKey;
+      renderCalendar();
+      renderDayEntries();
+    });
+
+    calendarGrid.appendChild(cell);
+  }
+}
+
+function renderDayEntries() {
+  const [y, m, d] = selectedDate.split("-").map(Number);
+  const dateObj = new Date(y, m - 1, d);
+  selectedDateLabel.textContent = dateObj.toLocaleDateString("en-US", {
+    weekday: "short",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+
+  dayEntriesList.innerHTML = "";
+  const dayEntries = getFilteredEntries().filter((entry) => entry.entry_date === selectedDate);
+
+  if (dayEntries.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty-state";
+    empty.textContent = activeFilter === "all"
+      ? "No entries for this day."
+      : "No matching entries for this day.";
+    dayEntriesList.appendChild(empty);
+    return;
+  }
+
+  for (const entry of dayEntries) {
+    const catConfig = CATEGORIES[entry.category];
+
+    const item = document.createElement("article");
+    item.className = "entry-item";
+
+    const content = document.createElement("div");
+    content.className = "entry-content";
+
+    const titleRow = document.createElement("div");
+    titleRow.className = "entry-category-row";
+
+    const dot = document.createElement("span");
+    dot.className = "chip-dot";
+    dot.style.backgroundColor = catConfig?.color || "#8b949e";
+
+    const catName = document.createElement("span");
+    catName.textContent = catConfig?.label || entry.category;
+
+    titleRow.appendChild(dot);
+    titleRow.appendChild(catName);
+    content.appendChild(titleRow);
+
+    const metaText = formatDetails(entry.details);
+    if (metaText) {
+      const meta = document.createElement("div");
+      meta.className = "entry-meta";
+      meta.textContent = metaText;
+      content.appendChild(meta);
+    }
+
+    if (entry.note) {
+      const noteEl = document.createElement("div");
+      noteEl.className = "entry-note-text";
+      noteEl.textContent = entry.note;
+      content.appendChild(noteEl);
+    }
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "btn btn-secondary btn-small btn-danger";
+    deleteBtn.textContent = "Delete";
+    deleteBtn.addEventListener("click", () => deleteEntry(entry.id));
+
+    item.appendChild(content);
+    item.appendChild(deleteBtn);
+    dayEntriesList.appendChild(item);
+  }
+}
+
+async function loadEntries() {
+  const { data, error } = await sb
+    .from("entries")
+    .select("*")
+    .order("entry_date", { ascending: false })
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    showEntryMessage("Could not load entries: " + error.message, "error");
+    return;
+  }
+
+  allEntries = data || [];
+  renderCalendar();
+  renderDayEntries();
+}
+
+async function deleteEntry(entryId) {
+  if (!confirm("Delete this entry?")) return;
+
+  const { error } = await sb.from("entries").delete().eq("id", entryId);
+
+  if (error) {
+    showEntryMessage("Could not delete: " + error.message, "error");
+    return;
+  }
+
+  allEntries = allEntries.filter((item) => item.id !== entryId);
+  renderCalendar();
+  renderDayEntries();
+}
+
+prevMonthBtn.addEventListener("click", () => {
+  currentMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1);
+  renderCalendar();
+});
+
+nextMonthBtn.addEventListener("click", () => {
+  currentMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1);
+  renderCalendar();
+});
+
+renderFilterChips();
 
 init();

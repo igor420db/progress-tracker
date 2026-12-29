@@ -76,3 +76,32 @@
       </form>
 
       <p id="entry-message" class="message hidden"></p>
+      <hr class="divider" />
+
+      <!-- History & calendar view -->
+      <section class="calendar-section">
+        <div class="calendar-header">
+          <button id="prev-month-btn" type="button" class="btn btn-secondary btn-small" aria-label="Previous month">&larr;</button>
+          <h2 id="month-label" class="month-title"></h2>
+          <button id="next-month-btn" type="button" class="btn btn-secondary btn-small" aria-label="Next month">&rarr;</button>
+        </div>
+
+        <div id="category-filters" class="chips filter-chips"></div>
+
+        <div class="weekdays">
+          <span>Mon</span>
+          <span>Tue</span>
+          <span>Wed</span>
+          <span>Thu</span>
+          <span>Fri</span>
+          <span>Sat</span>
+          <span>Sun</span>
+        </div>
+
+        <div id="calendar-grid" class="calendar-grid"></div>
+
+        <div class="day-details">
+          <h3 id="selected-date-label" class="day-details-title"></h3>
+          <div id="day-entries-list" class="entries-list"></div>
+        </div>
+      </section>
