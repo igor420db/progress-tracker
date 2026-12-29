@@ -3,144 +3,283 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
   <title>Progress Tracker</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js" defer></script>
-  <script src="app.js" defer></script>
+  <script type="module" src="app.js"></script>
 </head>
 <body>
-  <main class="container">
-    <!-- Login / Sign up view -->
-    <section id="auth-view" class="card">
-      <h1>Progress Tracker</h1>
-      <p class="subtitle">Log in or create an account to track your habits.</p>
+  <!-- Auth screen -->
+  <section id="auth-view" class="auth-screen">
+    <div class="auth-inner">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3v18M3 12h18" opacity="0.25"></path>
+          <path d="M4 17l5-5 4 4 7-8"></path>
+        </svg>
+      </div>
+      <h1 class="auth-title">Progress Tracker</h1>
+      <p class="auth-subtitle">Your habits, media diary, and goals.</p>
 
-      <form id="auth-form">
-        <label for="email">Email</label>
-        <input
-          id="email"
-          type="email"
-          placeholder="you@example.com"
-          autocomplete="email"
-          required
-        />
-
-        <label for="password">Password</label>
-        <input
-          id="password"
-          type="password"
-          placeholder="Min. 6 characters"
-          autocomplete="current-password"
-          minlength="6"
-          required
-        />
+      <form id="auth-form" class="auth-form">
+        <div class="grouped-card">
+          <input
+            id="email"
+            type="email"
+            class="grouped-input"
+            placeholder="Email"
+            autocomplete="email"
+            required
+          />
+          <div class="hairline"></div>
+          <input
+            id="password"
+            type="password"
+            class="grouped-input"
+            placeholder="Password (min. 6 characters)"
+            autocomplete="current-password"
+            minlength="6"
+            required
+          />
+        </div>
 
         <button id="login-btn" type="submit" class="btn btn-primary">Log in</button>
-        <button id="signup-btn" type="button" class="btn btn-secondary">Create account</button>
+        <button id="signup-btn" type="button" class="btn btn-ghost">Create account</button>
       </form>
 
-      <p id="auth-message" class="message hidden"></p>
-    </section>
+      <p id="auth-message" class="inline-message hidden"></p>
+    </div>
+  </section>
 
-    <!-- Main app view (visible after login) -->
-    <section id="app-view" class="card hidden">
-      <header class="app-header">
-        <div>
-          <h1>Progress Tracker</h1>
-          <p id="user-email" class="subtitle"></p>
-        </div>
-        <button id="logout-btn" type="button" class="btn btn-secondary btn-small">Log out</button>
-      </header>
-
-      <form id="entry-form">
-        <div class="form-row">
-          <div class="field">
-            <label for="entry-date">Date</label>
-            <input id="entry-date" type="date" required />
+  <!-- Main app shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <main class="app-main">
+      <!-- TAB 1: Calendar -->
+      <section id="view-calendar" class="tab-view">
+        <header class="page-header">
+          <h1 class="page-title">Calendar</h1>
+          <div class="segmented" role="tablist" aria-label="Calendar view mode">
+            <button id="cal-mode-days" type="button" class="seg-btn active" role="tab" aria-selected="true">Days</button>
+            <button id="cal-mode-weeks" type="button" class="seg-btn" role="tab" aria-selected="false">Weeks</button>
           </div>
-          <div class="field">
-            <label for="entry-category">Category</label>
-            <select id="entry-category" required></select>
+        </header>
+
+        <!-- Shared month navigation (visible in both Days and Weeks) -->
+        <div class="month-nav">
+          <button id="prev-month-btn" type="button" class="icon-btn" aria-label="Previous month">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
+          <div class="month-center">
+            <h2 id="month-label" class="month-title"></h2>
+            <button id="today-btn" type="button" class="text-pill">Today</button>
+          </div>
+          <button id="next-month-btn" type="button" class="icon-btn" aria-label="Next month">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Days view -->
+        <div id="cal-days-pane">
+          <div id="calendar-filters" class="wrap-chips"></div>
+
+          <div class="weekdays">
+            <span>M</span>
+            <span>T</span>
+            <span>W</span>
+            <span>T</span>
+            <span>F</span>
+            <span>S</span>
+            <span>S</span>
+          </div>
+
+          <div id="calendar-grid" class="calendar-grid"></div>
+
+          <div class="section-block">
+            <h3 id="selected-date-label" class="section-label"></h3>
+            <div id="day-entries-list" class="diary-group"></div>
           </div>
         </div>
 
-        <!-- Dynamic fields generated by JavaScript based on the selected category -->
-        <div id="dynamic-fields" class="dynamic-fields"></div>
-
-        <div class="field">
-          <label for="entry-note">Note (optional)</label>
-          <textarea id="entry-note" rows="2" placeholder="How did it go?"></textarea>
-        </div>
-
-        <button id="save-entry-btn" type="submit" class="btn btn-primary">Save entry</button>
-      </form>
-
-      <p id="entry-message" class="message hidden"></p>
-      <hr class="divider" />
-
-      <!-- History & calendar view -->
-      <section class="calendar-section">
-        <div class="calendar-header">
-          <button id="prev-month-btn" type="button" class="btn btn-secondary btn-small" aria-label="Previous month">&larr;</button>
-          <h2 id="month-label" class="month-title"></h2>
-          <button id="next-month-btn" type="button" class="btn btn-secondary btn-small" aria-label="Next month">&rarr;</button>
-        </div>
-
-        <div id="category-filters" class="chips filter-chips"></div>
-
-        <div class="weekdays">
-          <span>Mon</span>
-          <span>Tue</span>
-          <span>Wed</span>
-          <span>Thu</span>
-          <span>Fri</span>
-          <span>Sat</span>
-          <span>Sun</span>
-        </div>
-
-        <div id="calendar-grid" class="calendar-grid"></div>
-
-        <div class="day-details">
-          <h3 id="selected-date-label" class="day-details-title"></h3>
-          <div id="day-entries-list" class="entries-list"></div>
+        <!-- Weeks view (collapsed calendar week picker + category drill-down) -->
+        <div id="cal-weeks-pane" class="hidden">
+          <div id="weeks-picker" class="weeks-picker"></div>
+          <div id="week-detail" class="section-block"></div>
+          <p class="hint-text">Quota pass/fail summaries for each week will appear here in the Goals step.</p>
         </div>
       </section>
-      <hr class="divider" />
 
-      <!-- Statistics & charts -->
-      <section class="stats-section">
-        <div class="stats-header">
-          <h2 class="month-title">Stats</h2>
-          <div class="chips period-chips" id="stats-period">
-            <button type="button" class="chip filter-chip active" data-period="month">Month</button>
-            <button type="button" class="chip filter-chip" data-period="year">Year</button>
-            <button type="button" class="chip filter-chip" data-period="all">All</button>
-          </div>
+      <!-- TAB 2: Library -->
+      <section id="view-library" class="tab-view hidden">
+        <header class="page-header">
+          <h1 class="page-title">Library</h1>
+        </header>
+        <div class="surface-card placeholder-card">
+          <h2 class="placeholder-title">Coming in Step 2</h2>
+          <p class="placeholder-desc">Add books, audiobooks, movies, short films, series (with seasons &amp; episodes — Quick add or Manual) and projects. Ratings and sources stay in your diary logs.</p>
         </div>
-
-        <div class="stats-summary">
-          <div class="stat-card">
-            <span id="stat-entries" class="stat-value">0</span>
-            <span class="stat-label">Entries</span>
-          </div>
-          <div class="stat-card">
-            <span id="stat-days" class="stat-value">0</span>
-            <span class="stat-label">Active days</span>
-          </div>
-          <div class="stat-card">
-            <span id="stat-metric" class="stat-value">0</span>
-            <span id="stat-metric-label" class="stat-label">Total min</span>
-          </div>
-        </div>
-
-        <h3 id="stats-chart-title" class="chart-title"></h3>
-        <div id="chart-wrapper" class="chart-wrapper">
-          <canvas id="stats-chart"></canvas>
-        </div>
-        <p id="stats-empty" class="empty-state hidden">No data for this period.</p>
       </section>
-    </section>
-  </main>
+
+      <!-- TAB 3: Log activity (+) -->
+      <section id="view-log" class="tab-view hidden">
+        <header class="page-header">
+          <h1 class="page-title">Log activity</h1>
+        </header>
+
+        <form id="log-form" class="log-form">
+          <div class="surface-card field-row-inline">
+            <label for="log-date" class="inline-label">Date</label>
+            <input id="log-date" type="date" class="bare-input date-right" required />
+          </div>
+
+          <div class="field-group">
+            <span class="section-label">Category</span>
+            <div id="log-category-pills" class="wrap-chips"></div>
+          </div>
+
+          <div id="log-subcategory-wrap" class="field-group hidden">
+            <span class="section-label">Type</span>
+            <div id="log-subcategory-pills" class="wrap-chips"></div>
+          </div>
+
+          <div id="log-dynamic-fields" class="surface-card form-surface"></div>
+
+          <div class="surface-card form-surface">
+            <div class="rating-header">
+              <label for="log-rating-input" class="field-label">Rating (optional, 1–10)</label>
+              <div class="rating-controls">
+                <input
+                  id="log-rating-input"
+                  type="number"
+                  class="rating-num-input"
+                  min="1"
+                  max="10"
+                  step="0.5"
+                  inputmode="decimal"
+                  placeholder="—"
+                />
+                <button id="log-rating-clear" type="button" class="text-pill hidden">Clear</button>
+              </div>
+            </div>
+            <div id="log-rating-pills" class="rating-grid"></div>
+          </div>
+
+          <div class="surface-card form-surface">
+            <label for="log-note" class="field-label">Thoughts / note (optional)</label>
+            <textarea
+              id="log-note"
+              rows="3"
+              class="bare-textarea"
+              placeholder="A few words about this session..."
+            ></textarea>
+          </div>
+
+          <button id="log-save-btn" type="submit" class="btn btn-primary">Save log</button>
+        </form>
+      </section>
+
+      <!-- TAB 4: Stats -->
+      <section id="view-stats" class="tab-view hidden">
+        <header class="page-header">
+          <h1 class="page-title">Stats</h1>
+        </header>
+
+        <div class="stats-grid">
+          <div class="surface-card stat-tile">
+            <span id="stats-entries" class="stat-num">0</span>
+            <span class="stat-caption">Logs</span>
+          </div>
+          <div class="surface-card stat-tile">
+            <span id="stats-days" class="stat-num">0</span>
+            <span class="stat-caption">Active days</span>
+          </div>
+          <div class="surface-card stat-tile">
+            <span id="stats-avg-rating" class="stat-num">—</span>
+            <span class="stat-caption">Avg rating</span>
+          </div>
+        </div>
+
+        <div class="surface-card placeholder-card">
+          <h2 class="placeholder-title">Full breakdown in Step 3</h2>
+          <p class="placeholder-desc">Per-category views with book progress (%, pages &amp; time), series/movie filtering by director and tags, week/year/all-time filters and charts.</p>
+        </div>
+
+        <div class="section-block">
+          <span class="section-label">Account</span>
+          <div class="surface-card account-row">
+            <span id="stats-user-email" class="account-email"></span>
+            <button id="logout-btn" type="button" class="text-danger-btn">Log out</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: Goals -->
+      <section id="view-goals" class="tab-view hidden">
+        <header class="page-header">
+          <h1 class="page-title">Goals</h1>
+        </header>
+        <div class="surface-card placeholder-card">
+          <h2 class="placeholder-title">Coming in Step 4</h2>
+          <p class="placeholder-desc">Date-ranged quotas (including Indefinitely with version history), combined Sport targets (gym + running + hiking), tag goals (like top500letterboxd), checklists and strength milestones.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom navigation bar -->
+    <nav class="tab-bar" aria-label="Main navigation">
+      <button type="button" class="tab-btn active" data-tab="calendar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="18" rx="3"></rect>
+          <line x1="16" y1="2" x2="16" y2="6"></line>
+          <line x1="8" y1="2" x2="8" y2="6"></line>
+          <line x1="3" y1="10" x2="21" y2="10"></line>
+        </svg>
+        <span>Calendar</span>
+      </button>
+
+      <button type="button" class="tab-btn" data-tab="library">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+        </svg>
+        <span>Library</span>
+      </button>
+
+      <button type="button" class="tab-btn tab-btn-add" data-tab="log" aria-label="Log activity">
+        <span class="add-circle">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </span>
+      </button>
+
+      <button type="button" class="tab-btn" data-tab="stats">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="20" x2="18" y2="10"></line>
+          <line x1="12" y1="20" x2="12" y2="4"></line>
+          <line x1="6" y1="20" x2="6" y2="14"></line>
+        </svg>
+        <span>Stats</span>
+      </button>
+
+      <button type="button" class="tab-btn" data-tab="goals">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"></circle>
+          <circle cx="12" cy="12" r="5"></circle>
+          <circle cx="12" cy="12" r="1.2" fill="currentColor"></circle>
+        </svg>
+        <span>Goals</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Toast feedback -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>
 </html>

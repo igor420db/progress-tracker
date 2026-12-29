@@ -1,0 +1,136 @@
+export const SUPABASE_URL = "https://fzqekpjnkhhdsacdxwhk.supabase.co";
+export const SUPABASE_KEY = "sb_publishable_T6aErfEdaKPEM-IpudnUCw_b-eLfi7J";
+
+export const CATEGORIES = {
+  gym: {
+    label: "Gym",
+    color: "#ff453a",
+    hasMaterials: false,
+    fields: [
+      { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "90" },
+      {
+        key: "muscles",
+        label: "Muscle groups",
+        type: "chips",
+        options: ["Chest", "Back", "Legs", "Shoulders", "Biceps", "Triceps", "Core", "Cardio"],
+      },
+      { key: "top_weight_kg", label: "Top weight (kg, optional)", type: "number", min: 0, step: 0.5, placeholder: "e.g. 80" },
+    ],
+  },
+  running: {
+    label: "Running",
+    color: "#30d158",
+    hasMaterials: false,
+    fields: [
+      { key: "distance_km", label: "Distance (km)", type: "number", required: true, min: 0.1, step: 0.1, placeholder: "5.0" },
+      { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "30" },
+    ],
+  },
+  hiking: {
+    label: "Hiking",
+    color: "#ff9f0a",
+    hasMaterials: false,
+    fields: [
+      { key: "summit", label: "Summit / peak (optional)", type: "text", placeholder: "e.g. Babia Gora" },
+      { key: "distance_km", label: "Distance (km, optional)", type: "number", min: 0.1, step: 0.1, placeholder: "12.5" },
+      { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "180" },
+    ],
+  },
+  language: {
+    label: "Language",
+    color: "#64d2ff",
+    hasMaterials: false,
+    fields: [
+      { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "20" },
+      { key: "language_name", label: "Language (optional)", type: "text", placeholder: "e.g. Russian, German" },
+    ],
+  },
+  books: {
+    label: "Books",
+    color: "#0a84ff",
+    hasMaterials: true,
+    subcategories: {
+      book: {
+        label: "Book",
+        sources: ["Owned", "Library", "E-book", "Borrowed", "Other"],
+        fields: [
+          { key: "title", label: "Title (until Library picker is added)", type: "text", placeholder: "e.g. Lalka" },
+          { key: "pages", label: "Pages read", type: "number", min: 1, placeholder: "35" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "45" },
+        ],
+      },
+      audiobook: {
+        label: "Audiobook",
+        sources: ["Audible", "Storytel", "Legimi", "Spotify", "Library", "Other"],
+        fields: [
+          { key: "title", label: "Title (until Library picker is added)", type: "text", placeholder: "e.g. 27 śmierci Toby'ego Obeda" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "40" },
+        ],
+      },
+    },
+  },
+  film: {
+    label: "Film",
+    color: "#ff375f",
+    hasMaterials: true,
+    subcategories: {
+      movie: {
+        label: "Movie",
+        sources: ["Cinema", "Streaming", "DVD / Blu-ray", "TV", "Other"],
+        fields: [
+          { key: "title", label: "Title (until Library picker is added)", type: "text", placeholder: "e.g. Psycho" },
+          { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "109" },
+        ],
+      },
+      short_film: {
+        label: "Short film",
+        sources: ["YouTube", "Streaming", "Festival", "DVD / Blu-ray", "Other"],
+        fields: [
+          { key: "title", label: "Title (until Library picker is added)", type: "text", placeholder: "e.g. Talking Heads" },
+          { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "15" },
+        ],
+      },
+      series: {
+        label: "Series",
+        sources: ["Streaming", "TV", "DVD / Blu-ray", "Other"],
+        fields: [
+          { key: "title", label: "Series / episode (until Library picker)", type: "text", placeholder: "e.g. Breaking Bad S1E1" },
+          { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "58" },
+        ],
+      },
+    },
+  },
+  projects: {
+    label: "Projects",
+    color: "#bf5af2",
+    hasMaterials: true,
+    subcategories: {
+      project: {
+        label: "Project",
+        sources: [],
+        fields: [
+          { key: "topic", label: "Project / task", type: "text", placeholder: "e.g. Brake Light PCB, Dungeon Explorer" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "60" },
+        ],
+      },
+    },
+  },
+};
+
+// Keeps any older Day 2 test rows (e.g. "reading" / "movies") mapped cleanly
+export function normalizeCategoryKey(key) {
+  if (key === "reading") return "books";
+  if (key === "movies") return "film";
+  return key;
+}
+
+export function getCategoryConfig(key) {
+  const normalized = normalizeCategoryKey(key);
+  return CATEGORIES[normalized] || { label: key, color: "#8e8e93", hasMaterials: false, fields: [] };
+}
+
+export function getSubcategoryLabel(categoryKey, subKey) {
+  if (!subKey) return "";
+  const cat = getCategoryConfig(categoryKey);
+  return cat.subcategories?.[subKey]?.label || subKey.replaceAll("_", " ");
+}
