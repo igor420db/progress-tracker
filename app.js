@@ -51,6 +51,7 @@ function updateUI(user) {
     allEntries = [];
     renderCalendar();
     renderDayEntries();
+    renderStats();
   }
 }
 
@@ -432,6 +433,7 @@ function renderFilterChips() {
     renderFilterChips();
     renderCalendar();
     renderDayEntries();
+    renderStats();
   });
   categoryFiltersEl.appendChild(allBtn);
 
@@ -454,6 +456,7 @@ function renderFilterChips() {
       renderFilterChips();
       renderCalendar();
       renderDayEntries();
+      renderStats();
     });
 
     categoryFiltersEl.appendChild(btn);
@@ -616,6 +619,7 @@ async function loadEntries() {
   allEntries = data || [];
   renderCalendar();
   renderDayEntries();
+  renderStats();
 }
 
 async function deleteEntry(entryId) {
@@ -631,18 +635,254 @@ async function deleteEntry(entryId) {
   allEntries = allEntries.filter((item) => item.id !== entryId);
   renderCalendar();
   renderDayEntries();
+  renderStats();
 }
 
 prevMonthBtn.addEventListener("click", () => {
   currentMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1);
   renderCalendar();
+  renderStats();
 });
 
 nextMonthBtn.addEventListener("click", () => {
   currentMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1);
   renderCalendar();
+  renderStats();
 });
 
 renderFilterChips();
+
+// --- Day 3 (part 1): Statistics & Chart.js ---
+const statsPeriodButtons = document.querySelectorAll("#stats-period .chip");
+const statEntriesEl = document.getElementById("stat-entries");
+const statDaysEl = document.getElementById("stat-days");
+const statMetricEl = document.getElementById("stat-metric");
+const statMetricLabelEl = document.getElementById("stat-metric-label");
+const statsChartTitle = document.getElementById("stats-chart-title");
+const chartWrapper = document.getElementById("chart-wrapper");
+const statsCanvas = document.getElementById("stats-chart");
+const statsEmpty = document.getElementById("stats-empty");
+
+let statsPeriod = "month";
+let statsChart = null;
+
+function getPeriodLabel() {
+  if (statsPeriod === "all") return "All time";
+  if (statsPeriod === "year") return String(currentMonth.getFullYear());
+  return currentMonth.toLocaleString("en-US", { month: "long", year: "numeric" });
+}
+
+function getStatsPeriodEntries() {
+  const filtered = getFilteredEntries();
+  if (statsPeriod === "all") return filtered;
+
+  const year = currentMonth.getFullYear();
+  if (statsPeriod === "year") {
+    return filtered.filter((entry) => entry.entry_date.startsWith(`${year}-`));
+  }
+
+  const month = String(currentMonth.getMonth() + 1).padStart(2, "0");
+  return filtered.filter((entry) => entry.entry_date.startsWith(`${year}-${month}-`));
+}
+
+function getCategoryMetricConfig(categoryKey, entries) {
+  if (categoryKey === "reading") {
+    return { field: "pages", unit: "pages", label: "Pages read", isInt: true };
+  }
+  if (categoryKey === "running") {
+    return { field: "distance_km", unit: "km", label: "Distance (km)", isInt: false };
+  }
+  if (categoryKey === "hiking") {
+    const hasDistance = entries.some((entry) => entry.details?.distance_km !== undefined);
+    if (hasDistance) {
+      return { field: "distance_km", unit: "km", label: "Distance (km)", isInt: false };
+    }
+    return { field: null, unit: "hikes", label: "Hikes", isInt: true };
+  }
+  if (categoryKey === "movies") {
+    return { field: null, unit: "movies", label: "Movies watched", isInt: true };
+  }
+  return { field: "duration_min", unit: "min", label: "Minutes", isInt: true };
+}
+
+function updateSummaryCards(entries) {
+  statEntriesEl.textContent = String(entries.length);
+
+  const uniqueDays = new Set(entries.map((entry) => entry.entry_date));
+  statDaysEl.textContent = String(uniqueDays.size);
+
+  if (activeFilter === "reading") {
+    const totalPages = entries.reduce((sum, entry) => sum + (Number(entry.details?.pages) || 0), 0);
+    statMetricLabelEl.textContent = "Pages";
+    statMetricEl.textContent = String(Math.round(totalPages));
+    return;
+  }
+
+  if (activeFilter === "running" || activeFilter === "hiking") {
+    const totalKm = entries.reduce((sum, entry) => sum + (Number(entry.details?.distance_km) || 0), 0);
+    statMetricLabelEl.textContent = "Distance";
+    statMetricEl.textContent = `${totalKm.toFixed(1)} km`;
+    return;
+  }
+
+  if (activeFilter === "movies") {
+    const rated = entries.filter((entry) => entry.details?.rating !== undefined);
+    statMetricLabelEl.textContent = "Avg rating";
+    if (rated.length === 0) {
+      statMetricEl.textContent = "—";
+    } else {
+      const avg = rated.reduce((sum, entry) => sum + Number(entry.details.rating), 0) / rated.length;
+      statMetricEl.textContent = `${avg.toFixed(1)}/10`;
+    }
+    return;
+  }
+
+  const totalMin = entries.reduce((sum, entry) => sum + (Number(entry.details?.duration_min) || 0), 0);
+  statMetricLabelEl.textContent = "Total min";
+  statMetricEl.textContent = `${Math.round(totalMin)} min`;
+}
+
+function buildChartConfig(entries) {
+  const periodLabel = getPeriodLabel();
+
+  if (activeFilter === "all") {
+    const counts = {};
+    for (const entry of entries) {
+      counts[entry.category] = (counts[entry.category] || 0) + 1;
+    }
+
+    const keys = Object.keys(CATEGORIES).filter((key) => counts[key] > 0);
+    return {
+      title: `Entries by category (${periodLabel})`,
+      labels: keys.map((key) => CATEGORIES[key].label),
+      values: keys.map((key) => counts[key]),
+      colors: keys.map((key) => CATEGORIES[key].color),
+      unit: "",
+      isInt: true,
+    };
+  }
+
+  const catConfig = CATEGORIES[activeFilter];
+  const metric = getCategoryMetricConfig(activeFilter, entries);
+  const extract = (entry) => (metric.field ? Number(entry.details?.[metric.field]) || 0 : 1);
+  const roundValue = (val) => (metric.isInt ? Math.round(val) : Number(val.toFixed(1)));
+
+  let labels = [];
+  let values = [];
+
+  if (statsPeriod === "month") {
+    const year = currentMonth.getFullYear();
+    const monthIndex = currentMonth.getMonth();
+    const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+
+    labels = Array.from({ length: daysInMonth }, (_, i) => String(i + 1));
+    values = new Array(daysInMonth).fill(0);
+
+    for (const entry of entries) {
+      const day = Number(entry.entry_date.split("-")[2]);
+      values[day - 1] += extract(entry);
+    }
+  } else if (statsPeriod === "year") {
+    labels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    values = new Array(12).fill(0);
+
+    for (const entry of entries) {
+      const month = Number(entry.entry_date.split("-")[1]);
+      values[month - 1] += extract(entry);
+    }
+  } else {
+    const byMonth = {};
+    for (const entry of entries) {
+      const monthKey = entry.entry_date.slice(0, 7);
+      byMonth[monthKey] = (byMonth[monthKey] || 0) + extract(entry);
+    }
+    labels = Object.keys(byMonth).sort();
+    values = labels.map((key) => byMonth[key]);
+  }
+
+  return {
+    title: `${catConfig?.label || activeFilter} — ${metric.label} (${periodLabel})`,
+    labels,
+    values: values.map(roundValue),
+    colors: catConfig?.color || "#3b82f6",
+    unit: metric.unit,
+    isInt: metric.isInt,
+  };
+}
+
+function renderStats() {
+  const entries = getStatsPeriodEntries();
+  updateSummaryCards(entries);
+
+  // Destroy previous chart instance before redrawing on the same canvas
+  if (statsChart) {
+    statsChart.destroy();
+    statsChart = null;
+  }
+
+  if (entries.length === 0 || !window.Chart) {
+    statsChartTitle.textContent = getPeriodLabel();
+    chartWrapper.classList.add("hidden");
+    statsEmpty.classList.remove("hidden");
+    return;
+  }
+
+  const chartData = buildChartConfig(entries);
+  statsChartTitle.textContent = chartData.title;
+  chartWrapper.classList.remove("hidden");
+  statsEmpty.classList.add("hidden");
+
+  statsChart = new window.Chart(statsCanvas, {
+    type: "bar",
+    data: {
+      labels: chartData.labels,
+      datasets: [
+        {
+          data: chartData.values,
+          backgroundColor: chartData.colors,
+          borderRadius: 6,
+          maxBarThickness: 36,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 200 },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => (chartData.unit ? `${ctx.parsed.y} ${chartData.unit}` : String(ctx.parsed.y)),
+          },
+        },
+      },
+      scales: {
+        x: {
+          ticks: { color: "#8b949e", maxRotation: 0, autoSkip: true },
+          grid: { display: false },
+        },
+        y: {
+          beginAtZero: true,
+          ticks: {
+            color: "#8b949e",
+            precision: chartData.isInt ? 0 : undefined,
+          },
+          grid: { color: "rgba(48, 54, 61, 0.7)" },
+        },
+      },
+    },
+  });
+}
+
+for (const btn of statsPeriodButtons) {
+  btn.addEventListener("click", () => {
+    statsPeriod = btn.dataset.period;
+    for (const other of statsPeriodButtons) {
+      other.classList.toggle("active", other === btn);
+    }
+    renderStats();
+  });
+}
 
 init();
