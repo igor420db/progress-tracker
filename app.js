@@ -15,6 +15,7 @@ import {
   parseDateKey,
   getISOWeekInfo,
 } from "./js/utils.js";
+import { initLibrary, computeMaterialProgress, formatDuration } from "./js/library.js";
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -28,10 +29,13 @@ const state = {
   calFilter: "all",
   selectedDate: initialToday,
   selectedWeekKey: getISOWeekInfo(initialToday).key,
-  selectedWeekCategory: null, // null = category list, "all" = all logs, or category key
+  selectedWeekCategory: null,
   currentMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   logCategory: "gym",
   logSubcategory: null,
+  logMaterialId: null,
+  logSeasonId: null,
+  logEpisodeIds: [],
   entries: [],
   materials: [],
   seasons: [],
@@ -127,8 +131,36 @@ function switchTab(tabName) {
   for (const btn of tabButtons) {
     btn.classList.toggle("active", btn.dataset.tab === tabName);
   }
+  if (tabName === "library") {
+    library.refreshIfSafe();
+  }
   window.scrollTo({ top: 0 });
 }
+
+function openLogWithPreset({ category, subcategory = null, materialId = null, seasonId = null, episodeId = null }) {
+  state.logCategory = category;
+  const catCfg = CATEGORIES[category];
+  const subKeys = catCfg?.subcategories ? Object.keys(catCfg.subcategories) : [];
+  state.logSubcategory = subcategory || (subKeys.length > 0 ? subKeys[0] : null);
+  state.logMaterialId = materialId || null;
+  state.logSeasonId = seasonId || null;
+  state.logEpisodeIds = episodeId ? [episodeId] : [];
+  renderLogCategoryPills();
+  renderLogSubcategoryPills();
+  renderLogDynamicFields();
+  switchTab("log");
+}
+
+// --- Initialize Library module ---
+const library = initLibrary({
+  sb,
+  state,
+  onDataChanged: async () => {
+    await loadAllData();
+  },
+  onLogPreset: openLogWithPreset,
+  showToast,
+});
 
 // --- Data loading ---
 async function loadAllData() {
@@ -140,8 +172,9 @@ async function loadAllData() {
     sb.from("quotas").select("*").order("starts_on", { ascending: false }),
   ]);
 
-  if (entriesRes.error) {
-    showToast("Load error: " + entriesRes.error.message, "error");
+  const firstErr = [entriesRes, materialsRes, seasonsRes, episodesRes, quotasRes].find((r) => r.error)?.error;
+  if (firstErr) {
+    showToast("Load error: " + firstErr.message, "error");
   }
 
   state.entries = entriesRes.data || [];
@@ -154,6 +187,7 @@ async function loadAllData() {
   renderDayEntries();
   renderWeeks();
   renderStatsOverview();
+  library.refreshIfSafe();
 }
 
 function updateAuthUI(user) {
@@ -184,6 +218,7 @@ function updateAuthUI(user) {
     renderDayEntries();
     renderWeeks();
     renderStatsOverview();
+    library.render();
   }
 }
 
@@ -243,7 +278,18 @@ function getEntryTitle(entry) {
   const details = entry.details || {};
   if (entry.material_id) {
     const mat = state.materials.find((m) => m.id === entry.material_id);
-    if (mat) return mat.title;
+    if (mat) {
+      if (entry.season_id) {
+        const season = state.seasons.find((s) => s.id === entry.season_id);
+        if (entry.episode_id) {
+          const ep = state.episodes.find((e) => e.id === entry.episode_id);
+          if (season && ep) return `${mat.title} · S${season.season_number}E${ep.episode_number}`;
+        } else if (season) {
+          return `${mat.title} · Season ${season.season_number}`;
+        }
+      }
+      return mat.title;
+    }
   }
   if (details.title) return details.title;
   if (details.summit) return details.summit;
@@ -255,6 +301,11 @@ function getEntryMeta(entry) {
   const details = entry.details || {};
   const parts = [];
 
+  if (entry.episode_id) {
+    const ep = state.episodes.find((e) => e.id === entry.episode_id);
+    if (ep?.title) parts.push(ep.title);
+  }
+  if (entry.material_id && details.topic) parts.push(details.topic);
   if (details.language_name) parts.push(details.language_name);
   if (details.duration_min !== undefined) parts.push(`${details.duration_min} min`);
   if (details.pages !== undefined) parts.push(`${details.pages} pages`);
@@ -264,7 +315,7 @@ function getEntryMeta(entry) {
   }
   if (details.top_weight_kg !== undefined) parts.push(`Top ${details.top_weight_kg} kg`);
   if (entry.source) parts.push(entry.source);
-  if (details.finished_book === true) parts.push("Finished book");
+  if (details.finished_book === true) parts.push("Finished");
 
   return parts.join(" · ");
 }
@@ -565,7 +616,6 @@ function renderWeeks() {
     state.selectedWeekCategory = null;
   }
 
-  // Group entries by date for quick lookup
   const entriesByDate = new Map();
   for (const entry of state.entries) {
     if (!entriesByDate.has(entry.entry_date)) entriesByDate.set(entry.entry_date, []);
@@ -683,7 +733,6 @@ function renderWeekDetail(week, entriesByDate) {
   }
   weekEntries.sort((a, b) => b.entry_date.localeCompare(a.entry_date) || b.created_at.localeCompare(a.created_at));
 
-  // Level 2: Drilled into a specific category (or "all")
   if (state.selectedWeekCategory !== null) {
     const backBtn = document.createElement("button");
     backBtn.type = "button";
@@ -735,7 +784,6 @@ function renderWeekDetail(week, entriesByDate) {
     return;
   }
 
-  // Level 1: Category breakdown for the selected week
   const header = document.createElement("div");
   header.className = "week-detail-header";
 
@@ -766,7 +814,6 @@ function renderWeekDetail(week, entriesByDate) {
     return;
   }
 
-  // Group entries by category
   const byCat = new Map();
   for (const entry of weekEntries) {
     const key = normalizeCategoryKey(entry.category);
@@ -869,6 +916,7 @@ async function deleteEntry(entryId) {
   renderDayEntries();
   renderWeeks();
   renderStatsOverview();
+  library.refreshIfSafe();
   showToast("Log deleted", "success");
 }
 
@@ -920,6 +968,41 @@ function getActiveLogConfig() {
   return catCfg;
 }
 
+function getMatchingMaterials() {
+  const catCfg = CATEGORIES[state.logCategory];
+  if (!catCfg?.hasMaterials) return [];
+  return state.materials.filter(
+    (m) => m.category === state.logCategory && m.subcategory === state.logSubcategory
+  );
+}
+
+function createToggleRow({ id, title, subtitle, checked = false }) {
+  const label = document.createElement("label");
+  label.className = "toggle-check-row";
+  label.htmlFor = id;
+
+  const textWrap = document.createElement("div");
+  textWrap.className = "toggle-check-label";
+  const t = document.createElement("span");
+  t.textContent = title;
+  textWrap.appendChild(t);
+  if (subtitle) {
+    const s = document.createElement("span");
+    s.className = "toggle-check-sub";
+    s.textContent = subtitle;
+    textWrap.appendChild(s);
+  }
+
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.id = id;
+  cb.checked = checked;
+
+  label.appendChild(textWrap);
+  label.appendChild(cb);
+  return { row: label, checkbox: cb };
+}
+
 function renderLogCategoryPills() {
   logCategoryPills.innerHTML = "";
 
@@ -941,6 +1024,9 @@ function renderLogCategoryPills() {
       state.logCategory = key;
       const subKeys = cfg.subcategories ? Object.keys(cfg.subcategories) : [];
       state.logSubcategory = subKeys.length > 0 ? subKeys[0] : null;
+      state.logMaterialId = null;
+      state.logSeasonId = null;
+      state.logEpisodeIds = [];
       renderLogCategoryPills();
       renderLogSubcategoryPills();
       renderLogDynamicFields();
@@ -969,6 +1055,9 @@ function renderLogSubcategoryPills() {
     btn.textContent = catCfg.subcategories[subKey].label;
     btn.addEventListener("click", () => {
       state.logSubcategory = subKey;
+      state.logMaterialId = null;
+      state.logSeasonId = null;
+      state.logEpisodeIds = [];
       renderLogSubcategoryPills();
       renderLogDynamicFields();
     });
@@ -976,102 +1065,496 @@ function renderLogSubcategoryPills() {
   }
 }
 
+function appendFieldInput(parent, field, { defaultValue = "", idPrefix = "log-field" } = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "field-stack";
+
+  const label = document.createElement("label");
+  label.className = "field-label";
+  label.textContent = field.label;
+  wrap.appendChild(label);
+
+  if (field.type === "chips") {
+    const chipsDiv = document.createElement("div");
+    chipsDiv.className = "wrap-chips";
+    chipsDiv.dataset.key = field.key;
+
+    for (const optText of field.options) {
+      const chipBtn = document.createElement("button");
+      chipBtn.type = "button";
+      chipBtn.className = "chip";
+      chipBtn.textContent = optText;
+      chipBtn.dataset.value = optText;
+      chipBtn.addEventListener("click", () => chipBtn.classList.toggle("active"));
+      chipsDiv.appendChild(chipBtn);
+    }
+    wrap.appendChild(chipsDiv);
+    parent.appendChild(wrap);
+    return null;
+  }
+
+  const input = document.createElement("input");
+  input.type = field.type;
+  input.className = "bare-input";
+  input.id = `${idPrefix}-${field.key}`;
+  input.dataset.key = field.key;
+  label.htmlFor = input.id;
+  if (field.required) input.required = true;
+  if (field.min !== undefined) input.min = field.min;
+  if (field.max !== undefined) input.max = field.max;
+  if (field.step !== undefined) input.step = field.step;
+  if (field.placeholder) input.placeholder = field.placeholder;
+  if (defaultValue !== "") input.value = String(defaultValue);
+
+  wrap.appendChild(input);
+  parent.appendChild(wrap);
+  return input;
+}
+
+function renderSourceSelect(parent, sources) {
+  if (!sources || sources.length === 0) return;
+  const wrap = document.createElement("div");
+  wrap.className = "field-stack";
+  const label = document.createElement("label");
+  label.className = "field-label";
+  label.htmlFor = "log-source";
+  label.textContent = "Source";
+  const select = document.createElement("select");
+  select.id = "log-source";
+  select.className = "bare-select";
+
+  const emptyOpt = document.createElement("option");
+  emptyOpt.value = "";
+  emptyOpt.textContent = "Not specified";
+  select.appendChild(emptyOpt);
+
+  for (const s of sources) {
+    const opt = document.createElement("option");
+    opt.value = s;
+    opt.textContent = s;
+    select.appendChild(opt);
+  }
+  wrap.appendChild(label);
+  wrap.appendChild(select);
+  parent.appendChild(wrap);
+}
+
 function renderLogDynamicFields() {
   logDynamicFields.innerHTML = "";
+  const catCfg = CATEGORIES[state.logCategory];
   const cfg = getActiveLogConfig();
   const sources = cfg.sources || [];
 
-  if (sources.length > 0) {
-    const wrap = document.createElement("div");
-    wrap.className = "field-stack";
-    const label = document.createElement("label");
-    label.className = "field-label";
-    label.htmlFor = "log-source";
-    label.textContent = "Source";
-    const select = document.createElement("select");
-    select.id = "log-source";
-    select.className = "bare-select";
-
-    const emptyOpt = document.createElement("option");
-    emptyOpt.value = "";
-    emptyOpt.textContent = "Not specified";
-    select.appendChild(emptyOpt);
-
-    for (const s of sources) {
-      const opt = document.createElement("option");
-      opt.value = s;
-      opt.textContent = s;
-      select.appendChild(opt);
+  // 1. Non-material categories (Gym, Running, Hiking, Language)
+  if (!catCfg.hasMaterials) {
+    for (const field of cfg.fields || []) {
+      appendFieldInput(logDynamicFields, field);
     }
-
-    wrap.appendChild(label);
-    wrap.appendChild(select);
-    logDynamicFields.appendChild(wrap);
+    return;
   }
 
-  for (const field of cfg.fields || []) {
-    const wrap = document.createElement("div");
-    wrap.className = "field-stack";
+  // 2. Material picker for Books, Film, Projects
+  const matching = getMatchingMaterials();
+  const pickerWrap = document.createElement("div");
+  pickerWrap.className = "field-stack";
 
-    const label = document.createElement("label");
-    label.className = "field-label";
-    label.textContent = field.label;
-    wrap.appendChild(label);
+  const pickerTop = document.createElement("div");
+  pickerTop.className = "rating-header";
+  const pickerLabel = document.createElement("label");
+  pickerLabel.className = "field-label";
+  pickerLabel.htmlFor = "log-material-select";
+  pickerLabel.textContent = `From Library (${getSubcategoryLabel(state.logCategory, state.logSubcategory)})`;
+  const quickAddLink = document.createElement("button");
+  quickAddLink.type = "button";
+  quickAddLink.className = "text-pill";
+  quickAddLink.textContent = "+ New in Library";
+  quickAddLink.addEventListener("click", () => {
+    switchTab("library");
+    library.openCreateForm();
+  });
+  pickerTop.appendChild(pickerLabel);
+  pickerTop.appendChild(quickAddLink);
 
-    if (field.type === "chips") {
-      const chipsDiv = document.createElement("div");
-      chipsDiv.className = "wrap-chips";
-      chipsDiv.dataset.key = field.key;
+  const matSelect = document.createElement("select");
+  matSelect.id = "log-material-select";
+  matSelect.className = "bare-select";
 
-      for (const optText of field.options) {
-        const chipBtn = document.createElement("button");
-        chipBtn.type = "button";
-        chipBtn.className = "chip";
-        chipBtn.textContent = optText;
-        chipBtn.dataset.value = optText;
-        chipBtn.addEventListener("click", () => chipBtn.classList.toggle("active"));
-        chipsDiv.appendChild(chipBtn);
+  const manualOpt = document.createElement("option");
+  manualOpt.value = "";
+  manualOpt.textContent = matching.length > 0 ? "— Manual entry (not in Library) —" : "— Nothing in Library yet (manual) —";
+  matSelect.appendChild(manualOpt);
+
+  const statusOrder = ["active", "planned", "completed", "dropped"];
+  for (const st of statusOrder) {
+    const groupItems = matching.filter((m) => m.status === st);
+    if (groupItems.length === 0) continue;
+    const og = document.createElement("optgroup");
+    og.label = st.charAt(0).toUpperCase() + st.slice(1);
+    for (const m of groupItems) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = m.creator ? `${m.title} — ${m.creator}` : m.title;
+      if (state.logMaterialId === m.id) opt.selected = true;
+      og.appendChild(opt);
+    }
+    matSelect.appendChild(og);
+  }
+
+  // Clear stale materialId if it no longer exists
+  const selectedMat = matching.find((m) => m.id === state.logMaterialId) || null;
+  if (!selectedMat) {
+    state.logMaterialId = null;
+    state.logSeasonId = null;
+    state.logEpisodeIds = [];
+  }
+
+  matSelect.addEventListener("change", () => {
+    state.logMaterialId = matSelect.value || null;
+    state.logSeasonId = null;
+    state.logEpisodeIds = [];
+    renderLogDynamicFields();
+  });
+
+  pickerWrap.appendChild(pickerTop);
+  pickerWrap.appendChild(matSelect);
+  logDynamicFields.appendChild(pickerWrap);
+
+  // Manual fallback when no library item selected
+  if (!selectedMat) {
+    renderSourceSelect(logDynamicFields, sources);
+    for (const field of cfg.fields || []) {
+      appendFieldInput(logDynamicFields, field);
+    }
+    return;
+  }
+
+  // Progress hint for selected material
+  const stats = computeMaterialProgress(selectedMat, state);
+  const sub = state.logSubcategory;
+
+  if (sub === "book") {
+    const remaining = stats.totalPages > 0 ? Math.max(0, stats.totalPages - stats.pagesRead) : null;
+    const hint = document.createElement("div");
+    hint.className = "mat-hint-box";
+    hint.textContent = stats.totalPages > 0
+      ? `Progress: ${stats.pagesRead} / ${stats.totalPages} pages (${stats.pct}%) · ${remaining} left${stats.totalMin ? ` · ${formatDuration(stats.totalMin)}` : ""}`
+      : `Progress: ${stats.pagesRead} pages read${stats.totalMin ? ` · ${formatDuration(stats.totalMin)}` : ""}`;
+    logDynamicFields.appendChild(hint);
+
+    renderSourceSelect(logDynamicFields, sources);
+
+    const pagesInput = appendFieldInput(logDynamicFields, {
+      key: "pages",
+      label: "Pages read",
+      type: "number",
+      required: true,
+      min: 1,
+      placeholder: remaining !== null && remaining > 0 ? String(remaining) : "35",
+    });
+
+    appendFieldInput(logDynamicFields, {
+      key: "duration_min",
+      label: "Duration (min)",
+      type: "number",
+      required: true,
+      min: 1,
+      placeholder: "45",
+    });
+
+    const { row, checkbox } = createToggleRow({
+      id: "log-finish-material",
+      title: "Finish book",
+      subtitle: remaining !== null
+        ? `Auto-fills remaining ${remaining} ${remaining === 1 ? "page" : "pages"} & marks completed`
+        : "Marks book as completed",
+    });
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        if (remaining !== null) {
+          pagesInput.value = String(remaining);
+          pagesInput.readOnly = true;
+          pagesInput.required = false;
+        } else {
+          pagesInput.required = false;
+        }
+      } else {
+        pagesInput.readOnly = false;
+        pagesInput.required = true;
+        if (remaining !== null && pagesInput.value === String(remaining)) {
+          pagesInput.value = "";
+        }
       }
-      wrap.appendChild(chipsDiv);
-    } else {
-      const input = document.createElement("input");
-      input.type = field.type;
-      input.className = "bare-input";
-      input.id = `log-field-${field.key}`;
-      input.dataset.key = field.key;
-      label.htmlFor = input.id;
-      if (field.required) input.required = true;
-      if (field.min !== undefined) input.min = field.min;
-      if (field.max !== undefined) input.max = field.max;
-      if (field.step !== undefined) input.step = field.step;
-      if (field.placeholder) input.placeholder = field.placeholder;
-      wrap.appendChild(input);
+    });
+    logDynamicFields.appendChild(row);
+    return;
+  }
+
+  if (sub === "audiobook") {
+    const hint = document.createElement("div");
+    hint.className = "mat-hint-box";
+    hint.textContent = stats.totalDur > 0
+      ? `Listened: ${formatDuration(stats.totalMin) || "0 min"} / ${formatDuration(stats.totalDur)} (${stats.pct}%)`
+      : `Listened: ${formatDuration(stats.totalMin) || "0 min"} so far`;
+    logDynamicFields.appendChild(hint);
+
+    renderSourceSelect(logDynamicFields, sources);
+
+    appendFieldInput(logDynamicFields, {
+      key: "duration_min",
+      label: "Duration (min)",
+      type: "number",
+      required: true,
+      min: 1,
+      placeholder: "40",
+    });
+
+    const { row } = createToggleRow({
+      id: "log-finish-material",
+      title: "Finish audiobook",
+      subtitle: "Marks audiobook as completed",
+    });
+    logDynamicFields.appendChild(row);
+    return;
+  }
+
+  if (sub === "movie" || sub === "short_film") {
+    if (stats.logs.length > 0 || stats.runtimeMin > 0) {
+      const hint = document.createElement("div");
+      hint.className = "mat-hint-box";
+      const bits = [];
+      if (stats.runtimeMin > 0) bits.push(`Runtime: ${stats.runtimeMin} min`);
+      if (stats.logs.length > 0) bits.push(`Previously logged ${stats.logs.length}×`);
+      hint.textContent = bits.join(" · ");
+      logDynamicFields.appendChild(hint);
     }
 
-    logDynamicFields.appendChild(wrap);
+    renderSourceSelect(logDynamicFields, sources);
+
+    appendFieldInput(
+      logDynamicFields,
+      {
+        key: "duration_min",
+        label: "Duration (min, optional)",
+        type: "number",
+        min: 1,
+        placeholder: sub === "short_film" ? "15" : "109",
+      },
+      { defaultValue: stats.runtimeMin > 0 ? stats.runtimeMin : "" }
+    );
+
+    const { row } = createToggleRow({
+      id: "log-finish-material",
+      title: "Mark as completed",
+      subtitle: selectedMat.status === "completed" ? "Already completed (rewatch keeps original date)" : "Sets status to Completed",
+      checked: true,
+    });
+    logDynamicFields.appendChild(row);
+    return;
+  }
+
+  if (sub === "series") {
+    const seasons = state.seasons
+      .filter((s) => s.material_id === selectedMat.id)
+      .sort((a, b) => a.season_number - b.season_number);
+
+    const hint = document.createElement("div");
+    hint.className = "mat-hint-box";
+    hint.textContent = stats.totalEps > 0
+      ? `Series progress: ${stats.watchedCount} / ${stats.totalEps} ep (${stats.pct}%)${stats.totalMin ? ` · ${formatDuration(stats.totalMin)}` : ""}`
+      : "No episodes added yet — you can still log the whole series or add episodes in Library.";
+    logDynamicFields.appendChild(hint);
+
+    // Season picker
+    if (seasons.length > 0) {
+      const sWrap = document.createElement("div");
+      sWrap.className = "field-stack";
+      const sLbl = document.createElement("label");
+      sLbl.className = "field-label";
+      sLbl.htmlFor = "log-season-select";
+      sLbl.textContent = "Scope / Season";
+      const sSelect = document.createElement("select");
+      sSelect.id = "log-season-select";
+      sSelect.className = "bare-select";
+
+      const wholeSeriesOpt = document.createElement("option");
+      wholeSeriesOpt.value = "";
+      wholeSeriesOpt.textContent = "Entire series";
+      sSelect.appendChild(wholeSeriesOpt);
+
+      for (const s of seasons) {
+        const opt = document.createElement("option");
+        opt.value = s.id;
+        opt.textContent = s.title ? `Season ${s.season_number} — ${s.title}` : `Season ${s.season_number}`;
+        if (state.logSeasonId === s.id) opt.selected = true;
+        sSelect.appendChild(opt);
+      }
+
+      if (!seasons.some((s) => s.id === state.logSeasonId)) {
+        state.logSeasonId = null;
+        state.logEpisodeIds = [];
+      }
+
+      sSelect.addEventListener("change", () => {
+        state.logSeasonId = sSelect.value || null;
+        state.logEpisodeIds = [];
+        renderLogDynamicFields();
+      });
+
+      sWrap.appendChild(sLbl);
+      sWrap.appendChild(sSelect);
+      logDynamicFields.appendChild(sWrap);
+    }
+
+    // Episode checklist when a season is selected
+    const selectedSeason = seasons.find((s) => s.id === state.logSeasonId) || null;
+    let seasonEps = [];
+    if (selectedSeason) {
+      seasonEps = state.episodes
+        .filter((ep) => ep.season_id === selectedSeason.id)
+        .sort((a, b) => a.episode_number - b.episode_number);
+
+      state.logEpisodeIds = state.logEpisodeIds.filter((id) => seasonEps.some((ep) => ep.id === id));
+
+      if (seasonEps.length > 0) {
+        const epWrap = document.createElement("div");
+        epWrap.className = "field-stack";
+        const epLbl = document.createElement("span");
+        epLbl.className = "field-label";
+        epLbl.textContent = state.logEpisodeIds.length === 0
+          ? "Episodes (leave unchecked to log the whole season)"
+          : `Selected episodes (${state.logEpisodeIds.length})`;
+        epWrap.appendChild(epLbl);
+
+        const epBox = document.createElement("div");
+        epBox.className = "ep-check-list";
+        for (const ep of seasonEps) {
+          const item = document.createElement("label");
+          item.className = "ep-check-item";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = state.logEpisodeIds.includes(ep.id);
+          cb.addEventListener("change", () => {
+            if (cb.checked) {
+              if (!state.logEpisodeIds.includes(ep.id)) state.logEpisodeIds.push(ep.id);
+            } else {
+              state.logEpisodeIds = state.logEpisodeIds.filter((id) => id !== ep.id);
+            }
+            renderLogDynamicFields();
+          });
+
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = ep.title ? `E${ep.episode_number} · ${ep.title}` : `E${ep.episode_number}`;
+          item.appendChild(cb);
+          item.appendChild(nameSpan);
+
+          if (stats.watchedIds.has(ep.id)) {
+            const wTag = document.createElement("span");
+            wTag.className = "ep-check-watched";
+            wTag.textContent = "✓";
+            item.appendChild(wTag);
+          }
+
+          if (ep.duration_min != null) {
+            const mSpan = document.createElement("span");
+            mSpan.className = "ep-check-meta";
+            mSpan.textContent = `${ep.duration_min} min`;
+            item.appendChild(mSpan);
+          }
+
+          epBox.appendChild(item);
+        }
+        epWrap.appendChild(epBox);
+        logDynamicFields.appendChild(epWrap);
+      }
+    }
+
+    renderSourceSelect(logDynamicFields, sources);
+
+    if (state.logEpisodeIds.length > 1) {
+      const picked = seasonEps.filter((ep) => state.logEpisodeIds.includes(ep.id));
+      const sumDur = picked.reduce((s, ep) => s + (Number(ep.duration_min) || 0), 0);
+      const multiInfo = document.createElement("div");
+      multiInfo.className = "field-hint";
+      multiInfo.textContent = `Saves ${picked.length} separate episode logs${sumDur > 0 ? ` (${sumDur} min total)` : ""} with the same date, source, rating and note.`;
+      logDynamicFields.appendChild(multiInfo);
+    } else {
+      let defaultDur = "";
+      if (state.logEpisodeIds.length === 1) {
+        const ep = seasonEps.find((e) => e.id === state.logEpisodeIds[0]);
+        if (ep?.duration_min != null && ep.duration_min > 0) defaultDur = ep.duration_min;
+      } else if (selectedSeason && seasonEps.length > 0) {
+        const sDur = seasonEps.reduce((s, ep) => s + (Number(ep.duration_min) || 0), 0);
+        if (sDur > 0) defaultDur = sDur;
+      }
+      appendFieldInput(
+        logDynamicFields,
+        {
+          key: "duration_min",
+          label: "Duration (min, optional)",
+          type: "number",
+          min: 1,
+          placeholder: "e.g. 45",
+        },
+        { defaultValue: defaultDur }
+      );
+    }
+
+    const { row } = createToggleRow({
+      id: "log-finish-material",
+      title: "Mark series as completed",
+      subtitle: "Only check when you finished the whole show",
+    });
+    logDynamicFields.appendChild(row);
+    return;
+  }
+
+  if (sub === "project") {
+    const hint = document.createElement("div");
+    hint.className = "mat-hint-box";
+    hint.textContent = stats.logs.length > 0
+      ? `Total logged: ${stats.logs.length} ${stats.logs.length === 1 ? "session" : "sessions"} · ${formatDuration(stats.totalMin) || "0 min"}`
+      : "First session for this project";
+    logDynamicFields.appendChild(hint);
+
+    appendFieldInput(logDynamicFields, {
+      key: "duration_min",
+      label: "Duration (min)",
+      type: "number",
+      required: true,
+      min: 1,
+      placeholder: "60",
+    });
+
+    appendFieldInput(logDynamicFields, {
+      key: "topic",
+      label: "Task / milestone (optional)",
+      type: "text",
+      placeholder: "e.g. Schematic review, Save system",
+    });
+
+    const { row } = createToggleRow({
+      id: "log-finish-material",
+      title: "Mark project as completed",
+      subtitle: "Sets status to Completed",
+    });
+    logDynamicFields.appendChild(row);
   }
 }
 
 function collectLogDetails() {
   const details = {};
-  const cfg = getActiveLogConfig();
-
-  for (const field of cfg.fields || []) {
-    if (field.type === "chips") {
-      const chipsDiv = logDynamicFields.querySelector(`[data-key="${field.key}"]`);
-      const active = chipsDiv ? chipsDiv.querySelectorAll(".chip.active") : [];
-      if (active.length > 0) {
-        details[field.key] = Array.from(active, (c) => c.dataset.value);
-      }
-    } else {
-      const input = logDynamicFields.querySelector(`input[data-key="${field.key}"]`);
-      const val = input ? input.value.trim() : "";
-      if (val !== "") {
-        details[field.key] = field.type === "number" ? Number(val) : val;
-      }
+  for (const chipsDiv of logDynamicFields.querySelectorAll(".wrap-chips[data-key]")) {
+    const active = chipsDiv.querySelectorAll(".chip.active");
+    if (active.length > 0) {
+      details[chipsDiv.dataset.key] = Array.from(active, (c) => c.dataset.value);
     }
   }
-
+  for (const input of logDynamicFields.querySelectorAll("input[data-key]")) {
+    const val = input.value.trim();
+    if (val !== "") {
+      details[input.dataset.key] = input.type === "number" ? Number(val) : val;
+    }
+  }
   return details;
 }
 
@@ -1111,8 +1594,11 @@ logForm.addEventListener("submit", async (event) => {
   logSaveBtn.disabled = true;
 
   const sourceEl = document.getElementById("log-source");
+  const finishEl = document.getElementById("log-finish-material");
+  const shouldFinish = Boolean(finishEl?.checked);
   const rawRating = logRatingInput.value.trim();
   let rating = null;
+
   if (rawRating !== "") {
     const num = Number(rawRating);
     if (Number.isNaN(num) || num < 1 || num > 10) {
@@ -1123,38 +1609,101 @@ logForm.addEventListener("submit", async (event) => {
     rating = num;
   }
 
-  const newEntry = {
-    entry_date: logDateInput.value,
-    category: state.logCategory,
-    subcategory: state.logSubcategory,
-    source: sourceEl && sourceEl.value ? sourceEl.value : null,
-    rating,
-    details: collectLogDetails(),
-    note: logNoteInput.value.trim(),
-  };
+  const entryDate = logDateInput.value;
+  const note = logNoteInput.value.trim();
+  const source = sourceEl && sourceEl.value ? sourceEl.value : null;
+  const catCfg = CATEGORIES[state.logCategory];
+  const selectedMat = catCfg.hasMaterials && state.logMaterialId
+    ? state.materials.find((m) => m.id === state.logMaterialId) || null
+    : null;
 
   try {
-    const { error } = await sb.from("entries").insert(newEntry);
+    let rowsToInsert = [];
+
+    if (selectedMat && selectedMat.subcategory === "series" && state.logSeasonId && state.logEpisodeIds.length > 1) {
+      const pickedEps = state.episodes.filter(
+        (ep) => ep.season_id === state.logSeasonId && state.logEpisodeIds.includes(ep.id)
+      );
+      rowsToInsert = pickedEps.map((ep) => ({
+        entry_date: entryDate,
+        category: "film",
+        subcategory: "series",
+        material_id: selectedMat.id,
+        season_id: state.logSeasonId,
+        episode_id: ep.id,
+        source,
+        rating,
+        details: ep.duration_min != null && ep.duration_min > 0 ? { duration_min: Number(ep.duration_min) } : {},
+        note,
+      }));
+    } else {
+      const details = collectLogDetails();
+
+      if (selectedMat && selectedMat.subcategory === "book" && shouldFinish) {
+        const stats = computeMaterialProgress(selectedMat, state);
+        if (stats.totalPages > 0) {
+          const remaining = Math.max(0, stats.totalPages - stats.pagesRead);
+          if (remaining > 0) details.pages = remaining;
+          else delete details.pages;
+        }
+        details.finished_book = true;
+      }
+
+      if (selectedMat && selectedMat.subcategory === "audiobook" && shouldFinish) {
+        details.finished_book = true;
+      }
+
+      const seasonId = selectedMat && selectedMat.subcategory === "series" && state.logSeasonId
+        ? state.logSeasonId
+        : null;
+      const episodeId = seasonId && state.logEpisodeIds.length === 1
+        ? state.logEpisodeIds[0]
+        : null;
+
+      rowsToInsert = [{
+        entry_date: entryDate,
+        category: state.logCategory,
+        subcategory: state.logSubcategory,
+        material_id: selectedMat ? selectedMat.id : null,
+        season_id: seasonId,
+        episode_id: episodeId,
+        source,
+        rating,
+        details,
+        note,
+      }];
+    }
+
+    const { error } = await sb.from("entries").insert(rowsToInsert);
     if (error) {
       showToast(error.message, "error");
       return;
     }
 
+    if (selectedMat && shouldFinish && selectedMat.status !== "completed") {
+      const { error: upErr } = await sb
+        .from("materials")
+        .update({ status: "completed", completed_at: entryDate })
+        .eq("id", selectedMat.id);
+      if (upErr) showToast("Saved log, but status update failed: " + upErr.message, "error");
+    }
+
     logNoteInput.value = "";
     logRatingInput.value = "";
+    state.logEpisodeIds = [];
     syncRatingUI();
-    renderLogDynamicFields();
 
-    state.selectedDate = newEntry.entry_date;
-    state.selectedWeekKey = getISOWeekInfo(newEntry.entry_date).key;
+    state.selectedDate = entryDate;
+    state.selectedWeekKey = getISOWeekInfo(entryDate).key;
     state.selectedWeekCategory = null;
-    const [y, m] = newEntry.entry_date.split("-").map(Number);
+    const [y, m] = entryDate.split("-").map(Number);
     state.currentMonth = new Date(y, m - 1, 1);
 
     await loadAllData();
+    renderLogDynamicFields();
     setCalendarMode("days");
     switchTab("calendar");
-    showToast("Log saved", "success");
+    showToast(rowsToInsert.length > 1 ? `Saved ${rowsToInsert.length} episodes` : "Log saved", "success");
   } catch (err) {
     showToast(err.message || "Connection error", "error");
   } finally {

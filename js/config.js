@@ -1,6 +1,13 @@
 export const SUPABASE_URL = "https://fzqekpjnkhhdsacdxwhk.supabase.co";
 export const SUPABASE_KEY = "sb_publishable_T6aErfEdaKPEM-IpudnUCw_b-eLfi7J";
 
+export const MATERIAL_STATUSES = {
+  active: { label: "Active", color: "#0a84ff" },
+  planned: { label: "Planned", color: "#8e8e93" },
+  completed: { label: "Completed", color: "#30d158" },
+  dropped: { label: "Dropped", color: "#ff453a" },
+};
+
 export const CATEGORIES = {
   gym: {
     label: "Gym",
@@ -54,8 +61,8 @@ export const CATEGORIES = {
         label: "Book",
         sources: ["Owned", "Library", "E-book", "Borrowed", "Other"],
         fields: [
-          { key: "title", label: "Title (until Library picker is added)", type: "text", placeholder: "e.g. Lalka" },
-          { key: "pages", label: "Pages read", type: "number", min: 1, placeholder: "35" },
+          { key: "title", label: "Title", type: "text", placeholder: "e.g. Lalka" },
+          { key: "pages", label: "Pages read", type: "number", required: true, min: 1, placeholder: "35" },
           { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "45" },
         ],
       },
@@ -63,7 +70,7 @@ export const CATEGORIES = {
         label: "Audiobook",
         sources: ["Audible", "Storytel", "Legimi", "Spotify", "Library", "Other"],
         fields: [
-          { key: "title", label: "Title (until Library picker is added)", type: "text", placeholder: "e.g. 27 śmierci Toby'ego Obeda" },
+          { key: "title", label: "Title", type: "text", placeholder: "e.g. 27 śmierci Toby'ego Obeda" },
           { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "40" },
         ],
       },
@@ -78,7 +85,7 @@ export const CATEGORIES = {
         label: "Movie",
         sources: ["Cinema", "Streaming", "DVD / Blu-ray", "TV", "Other"],
         fields: [
-          { key: "title", label: "Title (until Library picker is added)", type: "text", placeholder: "e.g. Psycho" },
+          { key: "title", label: "Title", type: "text", placeholder: "e.g. Psycho" },
           { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "109" },
         ],
       },
@@ -86,7 +93,7 @@ export const CATEGORIES = {
         label: "Short film",
         sources: ["YouTube", "Streaming", "Festival", "DVD / Blu-ray", "Other"],
         fields: [
-          { key: "title", label: "Title (until Library picker is added)", type: "text", placeholder: "e.g. Talking Heads" },
+          { key: "title", label: "Title", type: "text", placeholder: "e.g. Talking Heads" },
           { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "15" },
         ],
       },
@@ -94,7 +101,7 @@ export const CATEGORIES = {
         label: "Series",
         sources: ["Streaming", "TV", "DVD / Blu-ray", "Other"],
         fields: [
-          { key: "title", label: "Series / episode (until Library picker)", type: "text", placeholder: "e.g. Breaking Bad S1E1" },
+          { key: "title", label: "Series / episode", type: "text", placeholder: "e.g. Breaking Bad S1E1" },
           { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "58" },
         ],
       },
