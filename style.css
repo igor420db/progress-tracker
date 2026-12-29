@@ -1685,3 +1685,164 @@ body {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* --- Step 4: Goals (quotas) & weekly summaries --- */
+.bare-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.quota-badge {
+  flex-shrink: 0;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.quota-badge.passed {
+  color: var(--success);
+  background-color: var(--success-bg);
+}
+
+.quota-badge.missed {
+  color: var(--danger);
+  background-color: var(--danger-bg);
+}
+
+.quota-badge.in_progress {
+  color: var(--accent);
+  background-color: rgba(10, 132, 255, 0.16);
+}
+
+.quota-badge.upcoming {
+  color: var(--muted);
+  background-color: var(--surface-2);
+}
+
+.quota-prog-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quota-delta {
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-delta.passed {
+  color: var(--success);
+}
+
+.quota-delta.missed {
+  color: var(--danger);
+}
+
+.quota-delta.in_progress {
+  color: var(--muted);
+}
+
+.quota-delta.upcoming {
+  color: var(--muted);
+}
+
+.quota-week-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.quota-week-cell {
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-week-cell.passed {
+  color: var(--success);
+  background-color: var(--success-bg);
+}
+
+.quota-week-cell.missed {
+  color: var(--danger);
+  background-color: var(--danger-bg);
+}
+
+.quota-week-cell.in_progress {
+  color: var(--accent);
+  background-color: rgba(10, 132, 255, 0.14);
+}
+
+.quota-week-cell.upcoming {
+  color: var(--muted);
+  background-color: var(--surface-2);
+}
+
+/* --- Weekly quota badge & summary inside Calendar -> Weeks --- */
+.week-quota-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.week-quota-pill.all-passed {
+  color: var(--success);
+  background-color: var(--success-bg);
+}
+
+.week-quota-pill.has-missed {
+  color: var(--danger);
+  background-color: var(--danger-bg);
+}
+
+.week-quota-pill.in-progress {
+  color: var(--accent);
+  background-color: rgba(10, 132, 255, 0.14);
+}
+
+.week-quota-item {
+  padding: 13px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.week-quota-item + .week-quota-item {
+  border-top: 0.5px solid var(--separator);
+}
+
+.week-quota-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.week-quota-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.week-quota-title {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.week-quota-sub {
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

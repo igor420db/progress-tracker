@@ -17,6 +17,7 @@ import {
 } from "./js/utils.js";
 import { initLibrary, computeMaterialProgress, formatDuration } from "./js/library.js";
 import { initStats } from "./js/stats.js";
+import { initGoals, evaluateQuotasForWeek, getQuotaWeekBadge } from "./js/goals.js";
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -134,6 +135,8 @@ function switchTab(tabName) {
     library.refreshIfSafe();
   } else if (tabName === "stats") {
     stats.render();
+  } else if (tabName === "goals") {
+    goals.refreshIfSafe();
   }
   window.scrollTo({ top: 0 });
 }
@@ -153,6 +156,15 @@ function openLogWithPreset({ category, subcategory = null, materialId = null, se
 }
 
 const stats = initStats({ state });
+const goals = initGoals({
+  sb,
+  state,
+  onDataChanged: async () => {
+    await loadAllData();
+  },
+  showToast,
+});
+
 // --- Initialize Library module ---
 const library = initLibrary({
   sb,
@@ -190,6 +202,7 @@ async function loadAllData() {
   renderWeeks();
   stats.render();
   library.refreshIfSafe();
+  goals.refreshIfSafe();
 }
 
 function updateAuthUI(user) {
@@ -221,6 +234,7 @@ function updateAuthUI(user) {
     renderWeeks();
     stats.render();
     library.render();
+    goals.render();
   }
 }
 
@@ -677,6 +691,22 @@ function renderWeeks() {
     countEl.className = "week-count";
     countEl.textContent = weekEntries.length === 0 ? "0" : `${weekEntries.length} ${weekEntries.length === 1 ? "log" : "logs"}`;
     right.appendChild(countEl);
+    const qBadge = getQuotaWeekBadge(week, state);
+    if (qBadge) {
+      const qPill = document.createElement("span");
+      qPill.className = "week-quota-pill";
+      if (qBadge.passed === qBadge.total) {
+        qPill.classList.add("all-passed");
+        qPill.textContent = `${qBadge.passed}/${qBadge.total} ✓`;
+      } else if (qBadge.missed > 0) {
+        qPill.classList.add("has-missed");
+        qPill.textContent = `${qBadge.passed}/${qBadge.total} goals`;
+      } else {
+        qPill.classList.add("in-progress");
+        qPill.textContent = `${qBadge.passed}/${qBadge.total} goals`;
+      }
+      right.appendChild(qPill);
+    }
 
     const uniqueCats = Array.from(new Set(weekEntries.map((e) => normalizeCategoryKey(e.category)))).slice(0, 5);
     if (uniqueCats.length > 0) {
@@ -723,6 +753,114 @@ function createChevronSvg() {
   poly.setAttribute("points", "9 18 15 12 9 6");
   svg.appendChild(poly);
   return svg;
+}
+
+function buildWeekQuotasSection(week) {
+  const result = evaluateQuotasForWeek(week, state);
+  const allItems = [
+    ...result.weeklyItems.map((item) => ({ ...item, isMilestone: false })),
+    ...result.milestoneItems.map((item) => ({ ...item, isMilestone: true })),
+  ];
+  if (allItems.length === 0) return null;
+
+  const section = document.createElement("div");
+  section.className = "section-block";
+
+  const head = document.createElement("div");
+  head.className = "week-detail-header";
+  const lbl = document.createElement("span");
+  lbl.className = "section-label";
+  lbl.style.margin = "0 0 0 4px";
+  lbl.textContent = `Quotas · W${week.isoWeek}`;
+
+  const summaryBits = [];
+  if (result.passedCount > 0) summaryBits.push(`${result.passedCount} passed`);
+  if (result.missedCount > 0) summaryBits.push(`${result.missedCount} missed`);
+  if (result.inProgressCount > 0) summaryBits.push(`${result.inProgressCount} active`);
+  if (result.upcomingCount > 0) summaryBits.push(`${result.upcomingCount} upcoming`);
+
+  const sub = document.createElement("span");
+  sub.className = "week-detail-sub";
+  sub.textContent = summaryBits.length > 0
+    ? summaryBits.join(" · ")
+    : `${result.milestoneItems.length} milestone${result.milestoneItems.length === 1 ? "" : "s"}`;
+
+  head.appendChild(lbl);
+  head.appendChild(sub);
+  section.appendChild(head);
+
+  const card = document.createElement("div");
+  card.className = "diary-group";
+
+  for (const item of allItems) {
+    const row = document.createElement("div");
+    row.className = "week-quota-item";
+
+    const top = document.createElement("div");
+    top.className = "week-quota-top";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "week-quota-titles";
+    const titleEl = document.createElement("span");
+    titleEl.className = "week-quota-title";
+    titleEl.textContent = item.quota.title;
+    titleWrap.appendChild(titleEl);
+    if (item.isMilestone) {
+      const mTag = document.createElement("span");
+      mTag.className = "diary-sub";
+      mTag.textContent = "One-off milestone";
+      titleWrap.appendChild(mTag);
+    }
+
+    const badge = document.createElement("span");
+    badge.className = `quota-badge ${item.status}`;
+    badge.textContent = item.status === "passed"
+      ? "Passed"
+      : item.status === "missed"
+        ? "Missed"
+        : item.status === "upcoming"
+          ? "Upcoming"
+          : "Active";
+
+    top.appendChild(titleWrap);
+    top.appendChild(badge);
+    row.appendChild(top);
+
+    const progRow = document.createElement("div");
+    progRow.className = "quota-prog-row";
+    const sumEl = document.createElement("span");
+    sumEl.className = "week-quota-sub";
+    sumEl.textContent = item.summaryText;
+    progRow.appendChild(sumEl);
+
+    if (item.deltaText) {
+      const dEl = document.createElement("span");
+      dEl.className = `quota-delta ${item.status}`;
+      dEl.textContent = item.deltaText;
+      progRow.appendChild(dEl);
+    }
+    row.appendChild(progRow);
+
+    if (item.quota.metric !== "checklist") {
+      const track = document.createElement("div");
+      track.className = "progress-track";
+      const fill = document.createElement("div");
+      fill.className = "progress-fill";
+      fill.style.width = `${item.pct}%`;
+      fill.style.backgroundColor = item.status === "passed"
+        ? "var(--success)"
+        : item.status === "missed"
+          ? "var(--danger)"
+          : "var(--accent)";
+      track.appendChild(fill);
+      row.appendChild(track);
+    }
+
+    card.appendChild(row);
+  }
+
+  section.appendChild(card);
+  return section;
 }
 
 function renderWeekDetail(week, entriesByDate) {
@@ -813,6 +951,8 @@ function renderWeekDetail(week, entriesByDate) {
     empty.textContent = `No logs recorded in Week ${week.isoWeek}.`;
     group.appendChild(empty);
     weekDetailEl.appendChild(group);
+    const quotasSec = buildWeekQuotasSection(week);
+    if (quotasSec) weekDetailEl.appendChild(quotasSec);
     return;
   }
 
@@ -904,6 +1044,8 @@ function renderWeekDetail(week, entriesByDate) {
   }
 
   weekDetailEl.appendChild(group);
+  const quotasSec = buildWeekQuotasSection(week);
+  if (quotasSec) weekDetailEl.appendChild(quotasSec);
 }
 
 async function deleteEntry(entryId) {
@@ -919,6 +1061,7 @@ async function deleteEntry(entryId) {
   renderWeeks();
   stats.render();
   library.refreshIfSafe();
+  goals.refreshIfSafe();
   showToast("Log deleted", "success");
 }
 
