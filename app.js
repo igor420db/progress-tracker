@@ -16,6 +16,7 @@ import {
   getISOWeekInfo,
 } from "./js/utils.js";
 import { initLibrary, computeMaterialProgress, formatDuration } from "./js/library.js";
+import { initStats } from "./js/stats.js";
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -91,9 +92,7 @@ const logSaveBtn = document.getElementById("log-save-btn");
 
 const statsUserEmail = document.getElementById("stats-user-email");
 const logoutBtn = document.getElementById("logout-btn");
-const statsEntriesEl = document.getElementById("stats-entries");
-const statsDaysEl = document.getElementById("stats-days");
-const statsAvgRatingEl = document.getElementById("stats-avg-rating");
+
 
 const toastEl = document.getElementById("toast");
 let toastTimer = null;
@@ -133,6 +132,8 @@ function switchTab(tabName) {
   }
   if (tabName === "library") {
     library.refreshIfSafe();
+  } else if (tabName === "stats") {
+    stats.render();
   }
   window.scrollTo({ top: 0 });
 }
@@ -151,6 +152,7 @@ function openLogWithPreset({ category, subcategory = null, materialId = null, se
   switchTab("log");
 }
 
+const stats = initStats({ state });
 // --- Initialize Library module ---
 const library = initLibrary({
   sb,
@@ -186,7 +188,7 @@ async function loadAllData() {
   renderCalendar();
   renderDayEntries();
   renderWeeks();
-  renderStatsOverview();
+  stats.render();
   library.refreshIfSafe();
 }
 
@@ -217,7 +219,7 @@ function updateAuthUI(user) {
     renderCalendar();
     renderDayEntries();
     renderWeeks();
-    renderStatsOverview();
+    stats.render();
     library.render();
   }
 }
@@ -915,7 +917,7 @@ async function deleteEntry(entryId) {
   renderCalendar();
   renderDayEntries();
   renderWeeks();
-  renderStatsOverview();
+  stats.render();
   library.refreshIfSafe();
   showToast("Log deleted", "success");
 }
@@ -1711,23 +1713,6 @@ logForm.addEventListener("submit", async (event) => {
   }
 });
 
-// --- Stats overview (placeholder until Step 3) ---
-function renderStatsOverview() {
-  statsEntriesEl.textContent = String(state.entries.length);
-  statsDaysEl.textContent = String(new Set(state.entries.map((e) => e.entry_date)).size);
-
-  const ratings = state.entries
-    .map((e) => e.rating ?? e.details?.rating)
-    .filter((r) => r !== null && r !== undefined && r !== "")
-    .map(Number);
-
-  if (ratings.length === 0) {
-    statsAvgRatingEl.textContent = "—";
-  } else {
-    const avg = ratings.reduce((sum, v) => sum + v, 0) / ratings.length;
-    statsAvgRatingEl.textContent = avg.toFixed(1);
-  }
-}
 
 // --- Tab navigation ---
 for (const btn of tabButtons) {
