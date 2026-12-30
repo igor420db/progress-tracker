@@ -41,7 +41,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: max(24px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
+  padding: max(24px, calc(env(safe-area-inset-top, 0px) + 16px)) 20px max(28px, env(safe-area-inset-bottom, 0px));
 }
 
 .auth-inner {
@@ -186,7 +186,7 @@ body {
 }
 
 .app-main {
-  padding: max(18px, env(safe-area-inset-top)) 16px calc(98px + env(safe-area-inset-bottom));
+  padding: max(20px, calc(env(safe-area-inset-top, 0px) + 18px)) 16px calc(98px + env(safe-area-inset-bottom, 0px));
 }
 
 .page-header {
@@ -363,7 +363,7 @@ body {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   row-gap: 4px;
-  column-gap: 2px;
+  column-gap: 0;
 }
 
 .cal-day {
@@ -372,33 +372,125 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  padding: 0;
+  gap: 2px;
+  padding: 4px 0 2px;
   font: inherit;
   font-size: 0.94rem;
   font-weight: 400;
   color: var(--text);
   background: transparent;
   border: none;
-  border-radius: 50%;
   cursor: pointer;
   position: relative;
+}
+
+.cal-day > * {
+  position: relative;
+  z-index: 1;
 }
 
 .cal-day.empty {
   pointer-events: none;
 }
 
+.cal-day.today::before,
+.cal-day.selected::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  z-index: 0;
+}
+
 .cal-day.today {
   color: var(--accent);
   font-weight: 700;
-  background-color: rgba(10, 132, 255, 0.12);
+}
+
+.cal-day.today::before {
+  background-color: rgba(10, 132, 255, 0.14);
 }
 
 .cal-day.selected {
-  background-color: var(--accent);
   color: #ffffff;
   font-weight: 600;
+}
+
+.cal-day.selected::before {
+  background-color: var(--accent);
+}
+
+/* Continuous multi-day trip lines */
+.cal-trip-slot {
+  width: 100%;
+  height: 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.cal-trip-slot.two-lanes {
+  height: 8px;
+}
+
+.cal-trip-seg {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin: 0;
+  background-color: #7d7aff;
+  border-radius: 0;
+}
+
+.cal-trip-slot.two-lanes .cal-trip-seg {
+  height: 3px;
+}
+
+.cal-trip-seg.lane-alt {
+  background-color: #a9a7ff;
+}
+
+.cal-trip-seg.spacer {
+  background-color: transparent !important;
+}
+
+.cal-trip-seg.start:not(.end) {
+  width: calc(100% - 4px);
+  margin-left: 4px;
+  margin-right: 0;
+  border-top-left-radius: 999px;
+  border-bottom-left-radius: 999px;
+}
+
+.cal-trip-seg.end:not(.start) {
+  width: calc(100% - 4px);
+  margin-left: 0;
+  margin-right: 4px;
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
+}
+
+.cal-trip-seg.start.end {
+  width: calc(100% - 8px);
+  margin-left: 4px;
+  margin-right: 4px;
+  border-radius: 999px;
+}
+
+.cal-trip-seg.row-start:not(.start) {
+  border-top-left-radius: 2px;
+  border-bottom-left-radius: 2px;
+}
+
+.cal-trip-seg.row-end:not(.end) {
+  border-top-right-radius: 2px;
+  border-bottom-right-radius: 2px;
+}
+
+.cal-day.selected .cal-trip-seg:not(.spacer) {
+  background-color: rgba(255, 255, 255, 0.92);
 }
 
 .cal-dots {
@@ -754,7 +846,7 @@ body {
 .diary-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -794,6 +886,12 @@ body {
   background-color: var(--danger-bg);
 }
 
+.edit-icon-btn:hover,
+.edit-icon-btn:active {
+  color: var(--accent);
+  background-color: rgba(10, 132, 255, 0.14);
+}
+
 /* --- Log form (+) --- */
 .log-form {
   display: flex;
@@ -825,6 +923,13 @@ body {
   font-size: 0.95rem;
   font-weight: 500;
   color: var(--text);
+}
+
+.trip-date-hint {
+  margin-left: 6px;
+  font-size: 0.76rem;
+  color: #a3a0ff;
+  font-variant-numeric: tabular-nums;
 }
 
 .bare-input,
@@ -1014,7 +1119,7 @@ body {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   align-items: center;
-  padding: 8px 6px max(10px, env(safe-area-inset-bottom));
+  padding: 8px 6px max(10px, env(safe-area-inset-bottom, 0px));
   background-color: rgba(18, 18, 20, 0.86);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
@@ -1080,7 +1185,7 @@ body {
 /* --- Toast --- */
 .toast {
   position: fixed;
-  bottom: calc(82px + env(safe-area-inset-bottom));
+  bottom: calc(82px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100% - 32px);
@@ -1431,7 +1536,7 @@ body {
 .compact-input {
   flex: 1 1 120px;
   padding: 7px 10px;
-  font-size: 15px;
+  font-size: 16px;
 }
 
 .dur-input {
@@ -1593,7 +1698,7 @@ body {
 
 .compact-select {
   padding: 9px 10px;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .st-sort-row {
@@ -1687,7 +1792,9 @@ body {
 }
 
 /* --- Step 4: Goals (quotas) & weekly summaries --- */
-.bare-input:disabled {
+.bare-input:disabled,
+.bare-select:disabled,
+.rating-num-input:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -1784,6 +1891,23 @@ body {
   background-color: var(--surface-2);
 }
 
+.quota-scheduled-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background-color: var(--surface-2);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.quota-scheduled-text {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- Weekly quota badge & summary inside Calendar -> Weeks --- */
 .week-quota-pill {
   padding: 2px 7px;
@@ -1845,4 +1969,277 @@ body {
   font-size: 0.8rem;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* --- Project stages layout & calendar stage line --- */
+.stage-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stage-desc {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.42;
+  color: rgba(245, 245, 247, 0.84);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.stage-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field-hint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diary-stage {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: rgba(245, 245, 247, 0.9);
+  word-break: break-word;
+}
+
+.proj-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.proj-top-bar .week-back-btn {
+  margin-bottom: 0;
+}
+
+.stage-logs-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 0.5px solid var(--separator);
+  padding-top: 2px;
+}
+
+.stage-log-row {
+  padding: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stage-log-row + .stage-log-row {
+  border-top: 0.5px solid var(--separator);
+}
+
+.stage-log-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.stage-log-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stage-log-date {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.stage-log-topic {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.stage-log-meta {
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-log-empty {
+  margin: 6px 0 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+/* --- Pack 2: Achievements, Travel, Trips & dynamic chip lists --- */
+.diary-row.achievement-row {
+  background: linear-gradient(90deg, rgba(255, 214, 10, 0.13) 0%, rgba(255, 214, 10, 0.03) 65%, transparent 100%);
+}
+
+.diary-achievement-kicker {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--gold);
+  margin-bottom: 1px;
+}
+
+.cal-trip-banner {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 16px;
+  background: linear-gradient(90deg, rgba(125, 122, 255, 0.18) 0%, rgba(125, 122, 255, 0.05) 100%);
+  border: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cal-trip-banner + .diary-row,
+.cal-trip-banner + .cal-trip-banner {
+  border-top: 0.5px solid var(--separator);
+}
+
+.cal-trip-banner:active {
+  background-color: rgba(125, 122, 255, 0.24);
+}
+
+.cal-trip-kicker {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #a3a0ff;
+}
+
+.trip-badge {
+  flex-shrink: 0;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #a3a0ff;
+  background-color: rgba(125, 122, 255, 0.18);
+  font-variant-numeric: tabular-nums;
+}
+
+.chip-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip-editor-row .bare-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chip-editor-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.removable-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 11px;
+  border-radius: 999px;
+  background-color: var(--surface-3);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.removable-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.removable-chip-x:active {
+  background-color: var(--danger-bg);
+  color: var(--danger);
+}
+
+.trip-expense-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trip-expense-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.88rem;
+}
+
+.trip-expense-label {
+  color: rgba(245, 245, 247, 0.85);
+}
+
+.trip-expense-label.auto {
+  color: #a3a0ff;
+}
+
+.trip-expense-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.trip-expense-total {
+  padding-top: 8px;
+  border-top: 0.5px solid var(--separator);
+  font-size: 0.96rem;
+  font-weight: 700;
+}
+
+.trip-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.trip-action-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background-color: rgba(125, 122, 255, 0.12);
+}
+
+.trip-action-text {
+  font-size: 0.82rem;
+  color: rgba(245, 245, 247, 0.86);
+  line-height: 1.35;
 }

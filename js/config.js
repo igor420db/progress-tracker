@@ -38,9 +38,19 @@ export const CATEGORIES = {
     color: "#ff9f0a",
     hasMaterials: false,
     fields: [
-      { key: "summit", label: "Summit / peak (optional)", type: "text", placeholder: "e.g. Babia Gora" },
+      { key: "summit", label: "Summit / peak (optional)", type: "text", placeholder: "e.g. Babia Góra" },
+      { key: "country", label: "Country (optional)", type: "text", placeholder: "e.g. Poland, Kyrgyzstan" },
       { key: "distance_km", label: "Distance (km, optional)", type: "number", min: 0.1, step: 0.1, placeholder: "12.5" },
       { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "180" },
+    ],
+  },
+  yoga: {
+    label: "Yoga",
+    color: "#2dd4bf",
+    hasMaterials: false,
+    fields: [
+      { key: "yoga_type", label: "Yoga type (optional)", type: "text", placeholder: "e.g. Vinyasa, Hatha, Yin, Stretching" },
+      { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "45" },
     ],
   },
   language: {
@@ -121,6 +131,35 @@ export const CATEGORIES = {
         ],
       },
     },
+  },
+  travel: {
+    label: "Travel",
+    color: "#7d7aff",
+    hasMaterials: true,
+    subcategories: {
+      museum: {
+        label: "Museum",
+        sources: [],
+        fields: [
+          { key: "title", label: "Museum name", type: "text", required: true, placeholder: "e.g. Prado Museum" },
+          { key: "street", label: "Street (optional)", type: "text", placeholder: "e.g. C. de Ruiz de Alarcón, 23" },
+          { key: "city", label: "City (optional)", type: "text", placeholder: "e.g. Madrid" },
+          { key: "country", label: "Country (optional)", type: "text", placeholder: "e.g. Spain" },
+          { key: "ticket_price_pln", label: "Ticket price (PLN, optional)", type: "number", min: 0, step: 0.01, placeholder: "0 or blank = Free" },
+          { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "90" },
+        ],
+      },
+    },
+  },
+  achievement: {
+    label: "Bigger Achievements",
+    color: "#ffd60a",
+    hasMaterials: false,
+    fields: [
+      { key: "title", label: "Achievement", type: "text", required: true, placeholder: "e.g. Great Wall of China, Passed CAE" },
+      { key: "location", label: "Place / context (optional)", type: "text", placeholder: "e.g. Beijing, Cambridge English" },
+      { key: "tag", label: "Label (optional)", type: "text", placeholder: "e.g. Exam, Travel, Life milestone" },
+    ],
   },
 };
 

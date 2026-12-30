@@ -13,6 +13,7 @@ import {
 } from "./utils.js";
 
 const CADENCE_META = {
+  day: { label: "Daily", short: "day" },
   week: { label: "Weekly", short: "week" },
   month: { label: "Monthly", short: "month" },
   year: { label: "Yearly", short: "year" },
@@ -20,7 +21,7 @@ const CADENCE_META = {
 };
 
 const METRIC_META = {
-  sessions: { label: "Sessions / logs", unit: "logs", isFloat: false, defaultTarget: 2 },
+  sessions: { label: "Sessions", unit: "sessions", isFloat: false, defaultTarget: 2 },
   minutes: { label: "Minutes", unit: "min", isFloat: false, defaultTarget: 120 },
   pages: { label: "Pages read", unit: "pages", isFloat: false, defaultTarget: 100 },
   distance_km: { label: "Distance (km)", unit: "km", isFloat: true, defaultTarget: 10 },
@@ -28,6 +29,27 @@ const METRIC_META = {
   max_weight_kg: { label: "Max weight (kg)", unit: "kg", isFloat: true, defaultTarget: 100 },
   checklist: { label: "Checklist (done / not done)", unit: "", isFloat: false, defaultTarget: 1 },
 };
+
+function getScopeKind(cats) {
+  const list = Array.isArray(cats) ? cats : Array.from(cats || []);
+  if (list.length !== 1) return "generic";
+  if (list[0] === "film") return "film";
+  if (list[0] === "books") return "books";
+  if (list[0] === "projects") return "projects";
+  return "generic";
+}
+
+function getMetricUnitForScope(metric, categories) {
+  const kind = getScopeKind(categories);
+  if (metric === "sessions") return kind === "film" ? "watches" : "sessions";
+  if (metric === "completed_materials") {
+    if (kind === "books") return "books";
+    if (kind === "film") return "titles";
+    if (kind === "projects") return "projects";
+    return "titles";
+  }
+  return METRIC_META[metric]?.unit || "";
+}
 
 function shiftDateKeyDays(dateKey, days) {
   const [y, m, d] = dateKey.split("-").map(Number);
@@ -98,6 +120,90 @@ function isQuotaActiveInWindow(q, winStart, winEnd) {
   return true;
 }
 
+function formatGoalCopy(q, { actual, target, missing, extra, passed, status, matchedDate, isFloat }) {
+  const a = formatNum(actual, isFloat);
+  const t = formatNum(target, isFloat);
+  const m = formatNum(missing, isFloat);
+  const ex = formatNum(extra, isFloat);
+  const kind = getScopeKind(q.categories);
+
+  if (q.metric === "checklist") {
+    return {
+      summaryText: passed
+        ? (matchedDate ? `Done · ${formatShortDate(matchedDate)}` : "Done")
+        : (status === "missed" ? "Not completed" : status === "upcoming" ? "Upcoming" : "Pending"),
+      deltaText: "",
+      unit: "",
+    };
+  }
+
+  if (q.metric === "sessions") {
+    if (kind === "film") {
+      return {
+        summaryText: `${a} / ${t} ${target === 1 ? "watch" : "watches"}`,
+        deltaText: passed ? (extra > 0 ? `+${ex} extra` : "Target hit") : `${m} to watch`,
+        unit: "watches",
+      };
+    }
+    return {
+      summaryText: `${a} / ${t} ${target === 1 ? "session" : "sessions"}`,
+      deltaText: passed
+        ? (extra > 0 ? `+${ex} extra` : "Target hit")
+        : `${m} ${missing === 1 ? "session" : "sessions"} short`,
+      unit: "sessions",
+    };
+  }
+
+  if (q.metric === "completed_materials") {
+    if (kind === "books") {
+      return {
+        summaryText: `${a} / ${t} read`,
+        deltaText: passed ? (extra > 0 ? `+${ex} extra` : "Target hit") : `${m} to read`,
+        unit: "books",
+      };
+    }
+    if (kind === "film") {
+      return {
+        summaryText: `${a} / ${t} watched`,
+        deltaText: passed ? (extra > 0 ? `+${ex} extra` : "Target hit") : `${m} to watch`,
+        unit: "titles",
+      };
+    }
+    if (kind === "projects") {
+      return {
+        summaryText: `${a} / ${t} done`,
+        deltaText: passed ? (extra > 0 ? `+${ex} extra` : "Target hit") : `${m} left`,
+        unit: "projects",
+      };
+    }
+    return {
+      summaryText: `${a} / ${t} ${target === 1 ? "title" : "titles"}`,
+      deltaText: passed ? (extra > 0 ? `+${ex} extra` : "Target hit") : `${m} left`,
+      unit: "titles",
+    };
+  }
+
+  if (q.metric === "pages") {
+    return {
+      summaryText: `${a} / ${t} ${target === 1 ? "page" : "pages"}`,
+      deltaText: passed
+        ? (extra > 0 ? `+${ex} ${extra === 1 ? "page" : "pages"} extra` : "Target hit")
+        : `${m} ${missing === 1 ? "page" : "pages"} short`,
+      unit: "pages",
+    };
+  }
+
+  const baseUnit = METRIC_META[q.metric]?.unit || "";
+  const unitSuffix = baseUnit ? ` ${baseUnit}` : "";
+  return {
+    summaryText: `${a} / ${t}${unitSuffix}`,
+    deltaText: passed
+      ? (extra > 0 ? `+${ex}${unitSuffix} extra` : "Target hit")
+      : `${m}${unitSuffix} short`,
+    unit: baseUnit,
+  };
+}
+
 // Deduplicate versions within each group_id overlapping the window (pick latest starts_on)
 function getEffectiveQuotasForWindow(quotas, winStart, winEnd, cadenceFilter = null) {
   const byGroup = new Map();
@@ -123,7 +229,6 @@ function matchesEntry(q, entry, materialsMap) {
     if (!q.categories.includes(normCat)) return false;
   }
 
-  // Only enforce subcategory restriction on categories that actually have multiple subcategories
   if (Array.isArray(q.subcategories) && q.subcategories.length > 0) {
     const catSubs = Object.keys(getCategoryConfig(normCat).subcategories || {});
     if (catSubs.length > 1) {
@@ -185,6 +290,13 @@ function matchesMaterial(q, mat) {
 }
 
 function getCurrentWindow(cadence, todayKey) {
+  if (cadence === "day") {
+    return {
+      start: todayKey,
+      end: todayKey,
+      label: `Today (${formatShortDate(todayKey)})`,
+    };
+  }
   if (cadence === "week") {
     const info = getISOWeekInfo(todayKey);
     return {
@@ -275,18 +387,16 @@ function evaluateQuotaInWindow(q, winStart, winEnd, state, todayKey = getTodayLo
     status = "missed";
   }
 
-  const unitSuffix = metricInfo.unit ? ` ${metricInfo.unit}` : "";
-  const summaryText = q.metric === "checklist"
-    ? (passed
-      ? (matchedDate ? `Done · ${formatShortDate(matchedDate)}` : "Done")
-      : (status === "missed" ? "Not completed" : status === "upcoming" ? "Upcoming" : "Pending"))
-    : `${formatNum(actual, metricInfo.isFloat)} / ${formatNum(target, metricInfo.isFloat)}${unitSuffix}`;
-
-  const deltaText = q.metric === "checklist"
-    ? ""
-    : passed
-      ? (extra > 0 ? `+${formatNum(extra, metricInfo.isFloat)}${unitSuffix} extra` : "Target hit")
-      : `${formatNum(missing, metricInfo.isFloat)}${unitSuffix} short`;
+  const copy = formatGoalCopy(q, {
+    actual,
+    target,
+    missing,
+    extra,
+    passed,
+    status,
+    matchedDate,
+    isFloat: metricInfo.isFloat,
+  });
 
   return {
     quota: q,
@@ -297,25 +407,105 @@ function evaluateQuotaInWindow(q, winStart, winEnd, state, todayKey = getTodayLo
     extra,
     pct,
     status,
-    unit: metricInfo.unit,
-    summaryText,
-    deltaText,
+    unit: copy.unit,
+    summaryText: copy.summaryText,
+    deltaText: copy.deltaText,
     matchedDate,
   };
+}
+
+function evaluateDailyQuotasForWeek(weekInfo, state, todayKey) {
+  const dayKeys = [];
+  for (let i = 0; i < 7; i++) {
+    dayKeys.push(shiftDateKeyDays(weekInfo.weekStart, i));
+  }
+
+  const byGroup = new Map();
+  for (const dKey of dayKeys) {
+    const dayQuotas = getEffectiveQuotasForWindow(state.quotas, dKey, dKey, "day");
+    for (const q of dayQuotas) {
+      if (!byGroup.has(q.group_id)) {
+        byGroup.set(q.group_id, { latestQuota: q, dayResults: [] });
+      }
+      const bucket = byGroup.get(q.group_id);
+      if (
+        q.starts_on > bucket.latestQuota.starts_on
+        || (q.starts_on === bucket.latestQuota.starts_on && (q.created_at || "") > (bucket.latestQuota.created_at || ""))
+      ) {
+        bucket.latestQuota = q;
+      }
+      bucket.dayResults.push({
+        dKey,
+        ev: evaluateQuotaInWindow(q, dKey, dKey, state, todayKey),
+      });
+    }
+  }
+
+  const items = [];
+  for (const { latestQuota, dayResults } of byGroup.values()) {
+    const activeCount = dayResults.length;
+    const passedDays = dayResults.filter((r) => r.ev.status === "passed").length;
+    const missedDays = dayResults.filter((r) => r.ev.status === "missed").length;
+    const openDays = dayResults.filter((r) => r.ev.status === "in_progress" || r.ev.status === "upcoming").length;
+
+    let status = "in_progress";
+    if (passedDays === activeCount) {
+      status = "passed";
+    } else if (
+      weekInfo.weekStart > todayKey
+      || (activeCount > 0 && dayResults.every((r) => r.ev.status === "upcoming"))
+    ) {
+      status = "upcoming";
+    } else if (weekInfo.weekEnd < todayKey || (openDays === 0 && missedDays > 0)) {
+      status = "missed";
+    }
+
+    const pct = activeCount > 0 ? Math.round((passedDays / activeCount) * 100) : 0;
+    const deltaBits = [];
+    if (status === "passed") {
+      deltaBits.push("All days hit");
+    } else if (status === "upcoming") {
+      deltaBits.push(`${activeCount} ${activeCount === 1 ? "day" : "days"} planned`);
+    } else {
+      if (missedDays > 0) deltaBits.push(`${missedDays} missed`);
+      if (openDays > 0) deltaBits.push(`${openDays} left`);
+    }
+
+    items.push({
+      quota: latestQuota,
+      actual: passedDays,
+      target: activeCount,
+      passed: status === "passed",
+      missing: activeCount - passedDays,
+      extra: 0,
+      pct,
+      status,
+      unit: "days",
+      summaryText: `Daily · ${passedDays} / ${activeCount} ${activeCount === 1 ? "day" : "days"}`,
+      deltaText: deltaBits.join(" · "),
+      matchedDate: null,
+    });
+  }
+
+  return items.sort((a, b) => a.quota.title.localeCompare(b.quota.title));
 }
 
 // Exported for Calendar -> Weeks breakdown
 export function evaluateQuotasForWeek(weekInfo, state) {
   const todayKey = getTodayLocal();
+  const dailyItems = evaluateDailyQuotasForWeek(weekInfo, state, todayKey);
   const weeklyQuotas = getEffectiveQuotasForWindow(
     state.quotas,
     weekInfo.weekStart,
     weekInfo.weekEnd,
     "week"
   );
-  const weeklyItems = weeklyQuotas.map((q) =>
-    evaluateQuotaInWindow(q, weekInfo.weekStart, weekInfo.weekEnd, state, todayKey)
-  );
+  const weeklyItems = [
+    ...dailyItems,
+    ...weeklyQuotas.map((q) =>
+      evaluateQuotaInWindow(q, weekInfo.weekStart, weekInfo.weekEnd, state, todayKey)
+    ),
+  ];
 
   // One-off goals due in this week or completed during this week
   const milestoneItems = state.quotas
@@ -344,30 +534,14 @@ export function evaluateQuotasForWeek(weekInfo, state) {
 
 // Exported for compact pill on each week row inside Calendar -> Weeks
 export function getQuotaWeekBadge(weekInfo, state) {
-  const todayKey = getTodayLocal();
-  const weeklyQuotas = getEffectiveQuotasForWindow(
-    state.quotas,
-    weekInfo.weekStart,
-    weekInfo.weekEnd,
-    "week"
-  );
-  if (weeklyQuotas.length === 0) return null;
-
-  let passed = 0;
-  let missed = 0;
-  let inProgress = 0;
-  for (const q of weeklyQuotas) {
-    const res = evaluateQuotaInWindow(q, weekInfo.weekStart, weekInfo.weekEnd, state, todayKey);
-    if (res.status === "passed") passed++;
-    else if (res.status === "missed") missed++;
-    else if (res.status === "in_progress") inProgress++;
-  }
+  const res = evaluateQuotasForWeek(weekInfo, state);
+  if (res.weeklyItems.length === 0) return null;
 
   return {
-    passed,
-    missed,
-    inProgress,
-    total: weeklyQuotas.length,
+    passed: res.passedCount,
+    missed: res.missedCount,
+    inProgress: res.inProgressCount,
+    total: res.weeklyItems.length,
   };
 }
 
@@ -397,6 +571,19 @@ function getScopeChips(q) {
     chips.push({ text: `"${q.match_text.trim()}"`, kind: "match" });
   }
   return chips;
+}
+
+function getRecentDayHistory(q, state, todayKey, maxDays = 7) {
+  const items = [];
+  for (let i = maxDays - 1; i >= 0; i--) {
+    const dKey = shiftDateKeyDays(todayKey, -i);
+    if (!isQuotaActiveInWindow(q, dKey, dKey)) continue;
+    const ev = evaluateQuotaInWindow(q, dKey, dKey, state, todayKey);
+    const weekday = parseDateKey(dKey).toLocaleDateString("en-US", { weekday: "short" });
+    const label = `${weekday} ${Number(dKey.slice(8))}`;
+    items.push({ dKey, label, ev });
+  }
+  return items;
 }
 
 function getRecentWeekHistory(q, state, todayKey, maxWeeks = 8) {
@@ -492,24 +679,51 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
 
   function getFilteredQuotas() {
     const today = getTodayLocal();
-    return state.quotas.filter((q) => {
+    if (gState.filter === "active") {
+      const nonEnded = state.quotas.filter((q) => {
+        const isEnded = Boolean(q.ends_on && q.ends_on < today) || Boolean(q.completed_on);
+        return !isEnded;
+      });
+      const byGroup = new Map();
+      for (const q of nonEnded) {
+        if (!byGroup.has(q.group_id)) byGroup.set(q.group_id, []);
+        byGroup.get(q.group_id).push(q);
+      }
+      const grouped = [];
+      for (const group of byGroup.values()) {
+        group.sort(
+          (a, b) => a.starts_on.localeCompare(b.starts_on) || (a.created_at || "").localeCompare(b.created_at || "")
+        );
+        const started = group.filter((q) => q.starts_on <= today);
+        if (started.length > 0) {
+          const activeQ = started[started.length - 1];
+          const futureVersions = group.filter((q) => q.starts_on > today);
+          grouped.push({ quota: activeQ, futureVersions });
+        } else {
+          grouped.push({ quota: group[0], futureVersions: group.slice(1) });
+        }
+      }
+      return grouped.sort(
+        (a, b) => b.quota.starts_on.localeCompare(a.quota.starts_on) || a.quota.title.localeCompare(b.quota.title)
+      );
+    }
+
+    const list = state.quotas.filter((q) => {
       const isEnded = Boolean(q.ends_on && q.ends_on < today) || Boolean(q.completed_on);
-      if (gState.filter === "active") return !isEnded;
       if (gState.filter === "history") return isEnded;
       return true;
     });
+    return list.map((quota) => ({ quota, futureVersions: [] }));
   }
 
-  function renderQuotaCard(q, today) {
+  function renderQuotaCard(q, today, futureVersions = []) {
+    const curWin = getCurrentWindow(q.cadence, today);
+    const inCurWin = q.cadence === "once" || isQuotaActiveInWindow(q, curWin.start, curWin.end);
     const ev = q.cadence === "once"
       ? evaluateQuotaInWindow(q, q.starts_on, q.ends_on || null, state, today)
-      : (() => {
-        const win = getCurrentWindow(q.cadence, today);
-        if (!isQuotaActiveInWindow(q, win.start, win.end)) {
-          return evaluateQuotaInWindow(q, q.starts_on, q.ends_on || win.end, state, today);
-        }
-        return evaluateQuotaInWindow(q, win.start, win.end, state, today);
-      })();
+      : inCurWin
+        ? evaluateQuotaInWindow(q, curWin.start, curWin.end, state, today)
+        : evaluateQuotaInWindow(q, q.starts_on, q.ends_on || curWin.end, state, today);
 
     const card = document.createElement("article");
     card.className = "lib-card surface-card";
@@ -542,7 +756,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     top.appendChild(statusBadge);
     card.appendChild(top);
 
-    // Scope pills
     const chips = getScopeChips(q);
     if (chips.length > 0) {
       const tagRow = document.createElement("div");
@@ -556,20 +769,17 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       card.appendChild(tagRow);
     }
 
-    // Current period progress line
     const progRow = document.createElement("div");
     progRow.className = "quota-prog-row";
     const progMain = document.createElement("span");
     progMain.className = "lib-progress-text";
-    const winLabel = q.cadence === "once"
-      ? ""
-      : `${getCurrentWindow(q.cadence, today).label}: `;
-    progMain.textContent = isQuotaActiveInWindow(q, getCurrentWindow(q.cadence, today).start, getCurrentWindow(q.cadence, today).end) || q.cadence === "once"
+    const winLabel = q.cadence === "once" ? "" : `${curWin.label}: `;
+    progMain.textContent = inCurWin
       ? `${winLabel}${ev.summaryText}`
-      : `Target: ${q.metric === "checklist" ? "Done" : `${q.target_value} ${METRIC_META[q.metric]?.unit || ""}`.trim()}`;
+      : `Target: ${q.metric === "checklist" ? "Done" : `${q.target_value} ${getMetricUnitForScope(q.metric, q.categories)}`.trim()}`;
     progRow.appendChild(progMain);
 
-    if (ev.deltaText && (q.cadence === "once" || isQuotaActiveInWindow(q, getCurrentWindow(q.cadence, today).start, getCurrentWindow(q.cadence, today).end))) {
+    if (ev.deltaText && inCurWin) {
       const dEl = document.createElement("span");
       dEl.className = `quota-delta ${ev.status}`;
       dEl.textContent = ev.deltaText;
@@ -592,7 +802,22 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       card.appendChild(track);
     }
 
-    // Mini recent weeks strip for weekly quotas
+    if (q.cadence === "day") {
+      const history = getRecentDayHistory(q, state, today, 7);
+      if (history.length > 0) {
+        const strip = document.createElement("div");
+        strip.className = "quota-week-strip";
+        for (const h of history) {
+          const dot = document.createElement("span");
+          dot.className = `quota-week-cell ${h.ev.status}`;
+          dot.textContent = h.label;
+          dot.title = `${formatShortDate(h.dKey)}: ${h.ev.summaryText}`;
+          strip.appendChild(dot);
+        }
+        card.appendChild(strip);
+      }
+    }
+
     if (q.cadence === "week") {
       const history = getRecentWeekHistory(q, state, today, 8);
       if (history.length > 0) {
@@ -609,7 +834,25 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       }
     }
 
-    // Version history notice
+    if (futureVersions.length > 0) {
+      for (const fv of futureVersions) {
+        const box = document.createElement("div");
+        box.className = "quota-scheduled-box";
+        const fUnit = getMetricUnitForScope(fv.metric, fv.categories);
+        const fText = document.createElement("span");
+        fText.className = "quota-scheduled-text";
+        fText.textContent = `Next: ${fv.target_value} ${fUnit} from ${formatNiceDate(fv.starts_on)}`;
+        const fEdit = document.createElement("button");
+        fEdit.type = "button";
+        fEdit.className = "text-pill";
+        fEdit.textContent = "Edit";
+        fEdit.addEventListener("click", () => openEditForm(fv));
+        box.appendChild(fText);
+        box.appendChild(fEdit);
+        card.appendChild(box);
+      }
+    }
+
     const versionsCount = state.quotas.filter((other) => other.group_id === q.group_id).length;
     if (versionsCount > 1) {
       const vHint = document.createElement("div");
@@ -618,7 +861,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       card.appendChild(vHint);
     }
 
-    // Card actions
     const actions = document.createElement("div");
     actions.className = "lib-card-actions";
 
@@ -715,8 +957,8 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       empty.appendChild(p);
       listWrap.appendChild(empty);
     } else {
-      for (const q of items) {
-        listWrap.appendChild(renderQuotaCard(q, today));
+      for (const entry of items) {
+        listWrap.appendChild(renderQuotaCard(entry.quota, today, entry.futureVersions));
       }
     }
 
@@ -749,7 +991,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     const mainCard = document.createElement("div");
     mainCard.className = "surface-card form-surface";
 
-    // Title
     const tWrap = document.createElement("div");
     tWrap.className = "field-stack";
     tWrap.innerHTML = `<label class="field-label" for="q-title">Goal name</label>`;
@@ -764,7 +1005,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     tWrap.appendChild(tIn);
     mainCard.appendChild(tWrap);
 
-    // Cadence pills
     const cadWrap = document.createElement("div");
     cadWrap.className = "field-stack";
     const cadLbl = document.createElement("span");
@@ -782,6 +1022,10 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
         if (ck === "once" && f.indefinitely) {
           f.indefinitely = false;
         }
+        if (ck !== "once" && f.metric === "checklist") {
+          f.metric = "sessions";
+          f.target_value = String(METRIC_META.sessions.defaultTarget);
+        }
         renderForm();
       });
       cadPills.appendChild(b);
@@ -790,7 +1034,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     cadWrap.appendChild(cadPills);
     mainCard.appendChild(cadWrap);
 
-    // Metric & Target
     const metRow = document.createElement("div");
     metRow.className = f.metric === "checklist" ? "field-stack" : "two-col";
 
@@ -803,7 +1046,12 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     for (const [mk, mm] of Object.entries(METRIC_META)) {
       const o = document.createElement("option");
       o.value = mk;
-      o.textContent = mm.label;
+      if (mk === "checklist" && f.cadence !== "once") {
+        o.textContent = "Checklist (One-off only)";
+        o.disabled = true;
+      } else {
+        o.textContent = mm.label;
+      }
       if (f.metric === mk) o.selected = true;
       mSel.appendChild(o);
     }
@@ -820,7 +1068,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     if (f.metric !== "checklist") {
       const tgtWrap = document.createElement("div");
       tgtWrap.className = "field-stack";
-      tgtWrap.innerHTML = `<label class="field-label" for="q-target">Target (${METRIC_META[f.metric].unit})</label>`;
+      tgtWrap.innerHTML = `<label class="field-label" for="q-target">Target (${getMetricUnitForScope(f.metric, f.categories)})</label>`;
       const tgtIn = document.createElement("input");
       tgtIn.id = "q-target";
       tgtIn.type = "number";
@@ -836,7 +1084,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     mainCard.appendChild(metRow);
     form.appendChild(mainCard);
 
-    // Scope card (categories, subcategories, tags, text match)
     const scopeCard = document.createElement("div");
     scopeCard.className = "surface-card form-surface";
 
@@ -873,7 +1120,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     cWrap.appendChild(cPills);
     scopeCard.appendChild(cWrap);
 
-    // Subcategories (only when a selected category has >1 subcategory)
     const availSubs = [];
     for (const ck of f.categories) {
       const subs = CATEGORIES[ck]?.subcategories || {};
@@ -909,7 +1155,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       scopeCard.appendChild(sWrap);
     }
 
-    // Tags
     const tagWrap = document.createElement("div");
     tagWrap.className = "field-stack";
     tagWrap.innerHTML = `<label class="field-label" for="q-tags">Required tags (optional, comma-separated)</label>`;
@@ -923,7 +1168,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     tagWrap.appendChild(tagIn);
     scopeCard.appendChild(tagWrap);
 
-    // Match text
     const mtWrap = document.createElement("div");
     mtWrap.className = "field-stack";
     mtWrap.innerHTML = `<label class="field-label" for="q-match">Keyword match (optional)</label>`;
@@ -939,7 +1183,6 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
 
     form.appendChild(scopeCard);
 
-    // Date range card
     const dateCard = document.createElement("div");
     dateCard.className = "surface-card form-surface";
 
@@ -1037,6 +1280,10 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
         showToast("End date must be on or after start date", "error");
         return;
       }
+      if (f.metric === "checklist" && f.cadence !== "once") {
+        showToast("Checklist is only available for One-off goals", "error");
+        return;
+      }
 
       const payload = {
         title,
@@ -1086,13 +1333,16 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     }
 
     const today = getTodayLocal();
-    const defaultStart = oldQ.cadence === "week"
-      ? getNextMondayKey(today)
-      : oldQ.cadence === "month"
-        ? getFirstOfNextMonth(today)
-        : getFirstOfNextYear(today);
+    const defaultStart = oldQ.cadence === "day"
+      ? shiftDateKeyDays(today, 1)
+      : oldQ.cadence === "week"
+        ? getNextMondayKey(today)
+        : oldQ.cadence === "month"
+          ? getFirstOfNextMonth(today)
+          : getFirstOfNextYear(today);
 
     const metricInfo = METRIC_META[oldQ.metric] || METRIC_META.sessions;
+    const scopeUnit = getMetricUnitForScope(oldQ.metric, oldQ.categories);
 
     root.innerHTML = "";
     const backBtn = document.createElement("button");
@@ -1112,13 +1362,12 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
 
     const infoCard = document.createElement("div");
     infoCard.className = "surface-card placeholder-card";
-    infoCard.innerHTML = "";
     const it = document.createElement("h2");
     it.className = "placeholder-title";
     it.textContent = oldQ.title;
     const ip = document.createElement("p");
     ip.className = "placeholder-desc";
-    ip.textContent = `Current target: ${oldQ.target_value} ${metricInfo.unit} / ${CADENCE_META[oldQ.cadence]?.short || oldQ.cadence} (${formatQuotaRange(oldQ)}). Earlier periods keep their old target so past stats stay accurate.`;
+    ip.textContent = `Current target: ${oldQ.target_value} ${scopeUnit} / ${CADENCE_META[oldQ.cadence]?.short || oldQ.cadence} (${formatQuotaRange(oldQ)}). Earlier periods keep their old target so past stats stay accurate.`;
     infoCard.appendChild(it);
     infoCard.appendChild(ip);
     root.appendChild(infoCard);
@@ -1131,7 +1380,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
 
     const tgtWrap = document.createElement("div");
     tgtWrap.className = "field-stack";
-    tgtWrap.innerHTML = `<label class="field-label" for="ct-val">New target (${metricInfo.unit})</label>`;
+    tgtWrap.innerHTML = `<label class="field-label" for="ct-val">New target (${scopeUnit})</label>`;
     const tgtIn = document.createElement("input");
     tgtIn.id = "ct-val";
     tgtIn.type = "number";
@@ -1155,9 +1404,11 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     effWrap.appendChild(effIn);
     const effHint = document.createElement("span");
     effHint.className = "field-hint";
-    effHint.textContent = oldQ.cadence === "week"
-      ? "Defaults to next Monday so the current week finishes cleanly under the old target."
-      : "The old version closes the day before this date.";
+    effHint.textContent = oldQ.cadence === "day"
+      ? "Defaults to tomorrow so today finishes cleanly under the old target."
+      : oldQ.cadence === "week"
+        ? "Defaults to next Monday so the current week finishes cleanly under the old target."
+        : "The old version closes the day before this date.";
     effWrap.appendChild(effHint);
     card.appendChild(effWrap);
 

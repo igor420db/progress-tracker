@@ -128,15 +128,11 @@
       <!-- TAB 3: Log activity (+) -->
       <section id="view-log" class="tab-view hidden">
         <header class="page-header">
-          <h1 class="page-title">Log activity</h1>
+          <h1 id="log-page-title" class="page-title">Log activity</h1>
+          <button id="log-cancel-edit-btn" type="button" class="text-pill hidden">Cancel</button>
         </header>
 
         <form id="log-form" class="log-form">
-          <div class="surface-card field-row-inline">
-            <label for="log-date" class="inline-label">Date</label>
-            <input id="log-date" type="date" class="bare-input date-right" required />
-          </div>
-
           <div class="field-group">
             <span class="section-label">Category</span>
             <div id="log-category-pills" class="wrap-chips"></div>
@@ -147,9 +143,17 @@
             <div id="log-subcategory-pills" class="wrap-chips"></div>
           </div>
 
+          <div class="field-stack">
+            <div class="surface-card field-row-inline">
+              <label for="log-date" class="inline-label">Date</label>
+              <input id="log-date" type="date" class="bare-input date-right" required />
+            </div>
+            <span id="log-trip-date-hint" class="trip-date-hint hidden"></span>
+          </div>
+
           <div id="log-dynamic-fields" class="surface-card form-surface"></div>
 
-          <div class="surface-card form-surface">
+          <div id="log-rating-card" class="surface-card form-surface">
             <div class="rating-header">
               <label for="log-rating-input" class="field-label">Rating (optional, 1–10)</label>
               <div class="rating-controls">
@@ -159,8 +163,8 @@
                   class="rating-num-input"
                   min="1"
                   max="10"
-                  step="0.5"
-                  inputmode="decimal"
+                  step="1"
+                  inputmode="numeric"
                   placeholder="—"
                 />
                 <button id="log-rating-clear" type="button" class="text-pill hidden">Clear</button>
@@ -183,7 +187,7 @@
         </form>
       </section>
 
-     <!-- TAB 4: Stats -->
+      <!-- TAB 4: Stats -->
       <section id="view-stats" class="tab-view hidden">
         <div id="stats-root"></div>
 

@@ -15,7 +15,14 @@ import {
   parseDateKey,
   getISOWeekInfo,
 } from "./js/utils.js";
-import { initLibrary, computeMaterialProgress, formatDuration } from "./js/library.js";
+import {
+  initLibrary,
+  computeMaterialProgress,
+  formatDuration,
+  formatPLN,
+  getMuseumEntryPrice,
+  getTripDays,
+} from "./js/library.js";
 import { initStats } from "./js/stats.js";
 import { initGoals, evaluateQuotasForWeek, getQuotaWeekBadge } from "./js/goals.js";
 
@@ -38,10 +45,17 @@ const state = {
   logMaterialId: null,
   logSeasonId: null,
   logEpisodeIds: [],
+  logStageId: null,
+  logTripId: null,
+  editingEntryId: null,
+  editingOriginalEntry: null,
+  lastAutoDate: initialToday,
   entries: [],
   materials: [],
   seasons: [],
   episodes: [],
+  projectStages: [],
+  trips: [],
   quotas: [],
 };
 
@@ -79,12 +93,16 @@ const dayEntriesList = document.getElementById("day-entries-list");
 const weeksPickerEl = document.getElementById("weeks-picker");
 const weekDetailEl = document.getElementById("week-detail");
 
+const logPageTitle = document.getElementById("log-page-title");
+const logCancelEditBtn = document.getElementById("log-cancel-edit-btn");
 const logForm = document.getElementById("log-form");
 const logDateInput = document.getElementById("log-date");
+const logTripDateHint = document.getElementById("log-trip-date-hint");
 const logCategoryPills = document.getElementById("log-category-pills");
 const logSubcategoryWrap = document.getElementById("log-subcategory-wrap");
 const logSubcategoryPills = document.getElementById("log-subcategory-pills");
 const logDynamicFields = document.getElementById("log-dynamic-fields");
+const logRatingCard = document.getElementById("log-rating-card");
 const logRatingInput = document.getElementById("log-rating-input");
 const logRatingPills = document.getElementById("log-rating-pills");
 const logRatingClear = document.getElementById("log-rating-clear");
@@ -93,7 +111,6 @@ const logSaveBtn = document.getElementById("log-save-btn");
 
 const statsUserEmail = document.getElementById("stats-user-email");
 const logoutBtn = document.getElementById("logout-btn");
-
 
 const toastEl = document.getElementById("toast");
 let toastTimer = null;
@@ -121,6 +138,78 @@ function setAuthLoading(isLoading) {
   logoutBtn.disabled = isLoading;
 }
 
+function getSelectedTrip() {
+  const supportsTrip = state.logCategory === "hiking" || state.logCategory === "travel";
+  if (!supportsTrip || !state.logTripId) return null;
+  return (state.trips || []).find((t) => t.id === state.logTripId) || null;
+}
+
+function syncDateBoundsForTrip({ clamp = false, announce = false } = {}) {
+  const trip = getSelectedTrip();
+  if (!trip) {
+    logDateInput.removeAttribute("min");
+    logDateInput.removeAttribute("max");
+    logTripDateHint.textContent = "";
+    logTripDateHint.classList.add("hidden");
+    return;
+  }
+
+  logDateInput.min = trip.start_date;
+  logDateInput.max = trip.end_date;
+
+  const rangeLabel = trip.start_date === trip.end_date
+    ? formatShortDate(trip.start_date)
+    : `${formatShortDate(trip.start_date)} – ${formatShortDate(trip.end_date)}`;
+  logTripDateHint.textContent = `Locked to trip "${trip.title}" (${rangeLabel})`;
+  logTripDateHint.classList.remove("hidden");
+
+  if (clamp && logDateInput.value) {
+    let adjusted = null;
+    if (logDateInput.value < trip.start_date) adjusted = trip.start_date;
+    else if (logDateInput.value > trip.end_date) adjusted = trip.end_date;
+
+    if (adjusted) {
+      logDateInput.value = adjusted;
+      if (announce) {
+        showToast(`Date set to ${formatShortDate(adjusted)} (within trip)`, "success");
+      }
+    }
+  }
+}
+
+function refreshAutoLogDateIfStale() {
+  const freshToday = getTodayLocal();
+  if (freshToday !== state.lastAutoDate) {
+    if (!state.logTripId && logDateInput.value === state.lastAutoDate) {
+      logDateInput.value = freshToday;
+    }
+    state.lastAutoDate = freshToday;
+  }
+}
+
+function exitEditMode({ resetDate = false } = {}) {
+  state.editingEntryId = null;
+  state.editingOriginalEntry = null;
+  logPageTitle.textContent = "Log activity";
+  logSaveBtn.textContent = "Save log";
+  logCancelEditBtn.classList.add("hidden");
+  logNoteInput.value = "";
+  logRatingInput.value = "";
+  state.logEpisodeIds = [];
+  state.logStageId = null;
+  state.logTripId = null;
+  if (resetDate) {
+    const today = getTodayLocal();
+    logDateInput.value = today;
+    state.lastAutoDate = today;
+  }
+  renderLogCategoryPills();
+  renderLogSubcategoryPills();
+  renderLogDynamicFields();
+  syncDateBoundsForTrip({ clamp: false });
+  syncRatingUI();
+}
+
 function switchTab(tabName) {
   if (!tabViews[tabName]) return;
   state.activeTab = tabName;
@@ -131,7 +220,11 @@ function switchTab(tabName) {
   for (const btn of tabButtons) {
     btn.classList.toggle("active", btn.dataset.tab === tabName);
   }
-  if (tabName === "library") {
+  if (tabName === "log" && !state.editingEntryId) {
+    refreshAutoLogDateIfStale();
+    refreshTripSelectOptions();
+    syncDateBoundsForTrip({ clamp: false });
+  } else if (tabName === "library") {
     library.refreshIfSafe();
   } else if (tabName === "stats") {
     stats.render();
@@ -141,7 +234,28 @@ function switchTab(tabName) {
   window.scrollTo({ top: 0 });
 }
 
-function openLogWithPreset({ category, subcategory = null, materialId = null, seasonId = null, episodeId = null }) {
+function openLogWithPreset({
+  category,
+  subcategory = null,
+  materialId = null,
+  seasonId = null,
+  episodeId = null,
+  stageId = null,
+  tripId = null,
+  preferredDate = null,
+}) {
+  state.editingEntryId = null;
+  state.editingOriginalEntry = null;
+  logPageTitle.textContent = "Log activity";
+  logSaveBtn.textContent = "Save log";
+  logCancelEditBtn.classList.add("hidden");
+
+  if (preferredDate) {
+    logDateInput.value = preferredDate;
+  } else {
+    refreshAutoLogDateIfStale();
+  }
+
   state.logCategory = category;
   const catCfg = CATEGORIES[category];
   const subKeys = catCfg?.subcategories ? Object.keys(catCfg.subcategories) : [];
@@ -149,11 +263,22 @@ function openLogWithPreset({ category, subcategory = null, materialId = null, se
   state.logMaterialId = materialId || null;
   state.logSeasonId = seasonId || null;
   state.logEpisodeIds = episodeId ? [episodeId] : [];
+  state.logStageId = stageId || null;
+  state.logTripId = tripId || null;
+  logNoteInput.value = "";
+  logRatingInput.value = "";
   renderLogCategoryPills();
   renderLogSubcategoryPills();
   renderLogDynamicFields();
+  syncDateBoundsForTrip({ clamp: true, announce: false });
+  syncRatingUI();
   switchTab("log");
 }
+
+logCancelEditBtn.addEventListener("click", () => {
+  exitEditMode({ resetDate: true });
+  switchTab("calendar");
+});
 
 const stats = initStats({ state });
 const goals = initGoals({
@@ -165,7 +290,6 @@ const goals = initGoals({
   showToast,
 });
 
-// --- Initialize Library module ---
 const library = initLibrary({
   sb,
   state,
@@ -173,20 +297,40 @@ const library = initLibrary({
     await loadAllData();
   },
   onLogPreset: openLogWithPreset,
+  onEditEntry: (entry) => startEditEntry(entry),
+  onDeleteEntry: (entryId) => deleteEntry(entryId),
   showToast,
 });
 
 // --- Data loading ---
 async function loadAllData() {
-  const [entriesRes, materialsRes, seasonsRes, episodesRes, quotasRes] = await Promise.all([
+  const [
+    entriesRes,
+    materialsRes,
+    seasonsRes,
+    episodesRes,
+    stagesRes,
+    tripsRes,
+    quotasRes,
+  ] = await Promise.all([
     sb.from("entries").select("*").order("entry_date", { ascending: false }).order("created_at", { ascending: false }),
     sb.from("materials").select("*").order("created_at", { ascending: false }),
     sb.from("seasons").select("*").order("season_number", { ascending: true }),
     sb.from("episodes").select("*").order("episode_number", { ascending: true }),
+    sb.from("project_stages").select("*").order("sort_order", { ascending: true }).order("created_at", { ascending: true }),
+    sb.from("trips").select("*").order("start_date", { ascending: false }).order("created_at", { ascending: false }),
     sb.from("quotas").select("*").order("starts_on", { ascending: false }),
   ]);
 
-  const firstErr = [entriesRes, materialsRes, seasonsRes, episodesRes, quotasRes].find((r) => r.error)?.error;
+  const firstErr = [
+    entriesRes,
+    materialsRes,
+    seasonsRes,
+    episodesRes,
+    stagesRes,
+    tripsRes,
+    quotasRes,
+  ].find((r) => r.error)?.error;
   if (firstErr) {
     showToast("Load error: " + firstErr.message, "error");
   }
@@ -195,6 +339,8 @@ async function loadAllData() {
   state.materials = materialsRes.data || [];
   state.seasons = seasonsRes.data || [];
   state.episodes = episodesRes.data || [];
+  state.projectStages = stagesRes.data || [];
+  state.trips = tripsRes.data || [];
   state.quotas = quotasRes.data || [];
 
   renderCalendar();
@@ -203,6 +349,10 @@ async function loadAllData() {
   stats.render();
   library.refreshIfSafe();
   goals.refreshIfSafe();
+  if (state.activeTab === "log") {
+    refreshTripSelectOptions();
+    syncDateBoundsForTrip({ clamp: false });
+  }
 }
 
 function updateAuthUI(user) {
@@ -228,6 +378,8 @@ function updateAuthUI(user) {
     state.materials = [];
     state.seasons = [];
     state.episodes = [];
+    state.projectStages = [];
+    state.trips = [];
     state.quotas = [];
     renderCalendar();
     renderDayEntries();
@@ -290,8 +442,14 @@ logoutBtn.addEventListener("click", async () => {
 });
 
 // --- Shared diary entry renderer ---
+function hasVal(v) {
+  return v !== undefined && v !== null && v !== "";
+}
+
 function getEntryTitle(entry) {
   const details = entry.details || {};
+  const normCat = normalizeCategoryKey(entry.category);
+
   if (entry.material_id) {
     const mat = state.materials.find((m) => m.id === entry.material_id);
     if (mat) {
@@ -310,43 +468,86 @@ function getEntryTitle(entry) {
   if (details.title) return details.title;
   if (details.summit) return details.summit;
   if (details.topic) return details.topic;
+  if (normCat === "achievement") return "Achievement";
   return getCategoryConfig(entry.category).label;
+}
+
+function getEntryStageTitle(entry) {
+  if (!entry.stage_id) return "";
+  const stage = (state.projectStages || []).find((s) => s.id === entry.stage_id);
+  return stage ? stage.title : "";
 }
 
 function getEntryMeta(entry) {
   const details = entry.details || {};
+  const normCat = normalizeCategoryKey(entry.category);
   const parts = [];
+  const mat = entry.material_id ? state.materials.find((m) => m.id === entry.material_id) : null;
 
-  if (entry.episode_id) {
-    const ep = state.episodes.find((e) => e.id === entry.episode_id);
-    if (ep?.title) parts.push(ep.title);
+  if (normCat === "achievement") {
+    if (details.location) parts.push(details.location);
+    if (details.tag) parts.push(details.tag);
+    return parts.join(" · ");
   }
-  if (entry.material_id && details.topic) parts.push(details.topic);
-  if (details.language_name) parts.push(details.language_name);
-  if (details.duration_min !== undefined) parts.push(`${details.duration_min} min`);
-  if (details.pages !== undefined) parts.push(`${details.pages} pages`);
-  if (details.distance_km !== undefined) parts.push(`${details.distance_km} km`);
-  if (Array.isArray(details.muscles) && details.muscles.length > 0) {
-    parts.push(details.muscles.join(", "));
+
+  if (normCat === "travel" && entry.subcategory === "museum") {
+    const city = details.city || mat?.meta?.city;
+    const country = details.country || mat?.meta?.country;
+    if (city) parts.push(city);
+    if (country) parts.push(country);
+    const materialsMap = mat ? new Map([[mat.id, mat]]) : new Map();
+    const price = getMuseumEntryPrice(entry, materialsMap);
+    parts.push(price > 0 ? formatPLN(price) : "Free");
+    if (hasVal(details.duration_min)) parts.push(`${details.duration_min} min`);
+  } else {
+    if (entry.episode_id) {
+      const ep = state.episodes.find((e) => e.id === entry.episode_id);
+      if (ep?.title) parts.push(ep.title);
+    }
+    if (entry.material_id && details.topic) parts.push(details.topic);
+    if (details.country) parts.push(details.country);
+    if (details.yoga_type) parts.push(details.yoga_type);
+    if (details.language_name) parts.push(details.language_name);
+    if (hasVal(details.duration_min)) parts.push(`${details.duration_min} min`);
+    if (hasVal(details.pages)) parts.push(`${details.pages} pages`);
+    if (hasVal(details.distance_km)) parts.push(`${details.distance_km} km`);
+    if (Array.isArray(details.muscles) && details.muscles.length > 0) {
+      parts.push(details.muscles.join(", "));
+    }
+    if (hasVal(details.top_weight_kg)) parts.push(`Top ${details.top_weight_kg} kg`);
+
+    const effectiveSource = normCat === "books"
+      ? (mat?.meta?.source || entry.source)
+      : entry.source;
+    if (effectiveSource) parts.push(effectiveSource);
+
+    if (details.finished_book === true) parts.push("Finished");
   }
-  if (details.top_weight_kg !== undefined) parts.push(`Top ${details.top_weight_kg} kg`);
-  if (entry.source) parts.push(entry.source);
-  if (details.finished_book === true) parts.push("Finished");
+
+  if (entry.trip_id) {
+    const trip = (state.trips || []).find((t) => t.id === entry.trip_id);
+    if (trip) parts.push(`Trip: ${trip.title}`);
+  }
 
   return parts.join(" · ");
 }
 
 function createDiaryRow(entry, { showDate = false } = {}) {
+  const normCat = normalizeCategoryKey(entry.category);
+  const isAchievement = normCat === "achievement";
   const catCfg = getCategoryConfig(entry.category);
   const titleText = getEntryTitle(entry);
-  const subLabel = entry.subcategory
-    ? getSubcategoryLabel(entry.category, entry.subcategory)
-    : (titleText !== catCfg.label ? catCfg.label : "");
+  const stageTitle = getEntryStageTitle(entry);
+  const subLabel = isAchievement
+    ? ""
+    : entry.subcategory
+      ? getSubcategoryLabel(entry.category, entry.subcategory)
+      : (titleText !== catCfg.label ? catCfg.label : "");
   const metaText = getEntryMeta(entry);
-  const ratingValue = entry.rating ?? entry.details?.rating ?? null;
+  const ratingValue = isAchievement ? null : (entry.rating ?? entry.details?.rating ?? null);
 
   const row = document.createElement("article");
-  row.className = "diary-row";
+  row.className = "diary-row" + (isAchievement ? " achievement-row" : "");
 
   const left = document.createElement("div");
   left.className = "diary-left";
@@ -370,6 +571,13 @@ function createDiaryRow(entry, { showDate = false } = {}) {
     content.appendChild(dateTag);
   }
 
+  if (isAchievement) {
+    const kicker = document.createElement("div");
+    kicker.className = "diary-achievement-kicker";
+    kicker.textContent = "Bigger Achievement";
+    content.appendChild(kicker);
+  }
+
   const titleLine = document.createElement("div");
   titleLine.className = "diary-title-line";
   const titleEl = document.createElement("span");
@@ -383,6 +591,13 @@ function createDiaryRow(entry, { showDate = false } = {}) {
     titleLine.appendChild(subEl);
   }
   content.appendChild(titleLine);
+
+  if (stageTitle) {
+    const stageEl = document.createElement("div");
+    stageEl.className = "diary-stage";
+    stageEl.textContent = stageTitle;
+    content.appendChild(stageEl);
+  }
 
   if (metaText) {
     const metaEl = document.createElement("div");
@@ -411,6 +626,18 @@ function createDiaryRow(entry, { showDate = false } = {}) {
     right.appendChild(badge);
   }
 
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "trash-btn edit-icon-btn";
+  editBtn.setAttribute("aria-label", "Edit log");
+  editBtn.innerHTML = `
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 20h9"></path>
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+    </svg>`;
+  editBtn.addEventListener("click", () => startEditEntry(entry));
+  right.appendChild(editBtn);
+
   const delBtn = document.createElement("button");
   delBtn.type = "button";
   delBtn.className = "trash-btn";
@@ -429,10 +656,66 @@ function createDiaryRow(entry, { showDate = false } = {}) {
   return row;
 }
 
+function createTripBanner(trip) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "cal-trip-banner";
+
+  const left = document.createElement("div");
+  left.className = "diary-content";
+
+  const kicker = document.createElement("div");
+  kicker.className = "cal-trip-kicker";
+  const rangeStr = trip.start_date === trip.end_date
+    ? formatShortDate(trip.start_date)
+    : `${formatShortDate(trip.start_date)} – ${formatShortDate(trip.end_date)}`;
+  kicker.textContent = `Trip · ${rangeStr}`;
+  left.appendChild(kicker);
+
+  const title = document.createElement("div");
+  title.className = "diary-title";
+  title.textContent = trip.title;
+  left.appendChild(title);
+
+  const metaBits = [];
+  const countries = Array.isArray(trip.countries) ? trip.countries.filter(Boolean) : [];
+  const cities = Array.isArray(trip.cities) ? trip.cities.filter(Boolean) : [];
+  if (countries.length > 0) metaBits.push(countries.join(", "));
+  if (cities.length > 0) metaBits.push(`${cities.length} ${cities.length === 1 ? "city" : "cities"}`);
+  if (metaBits.length > 0) {
+    const meta = document.createElement("div");
+    meta.className = "diary-meta";
+    meta.textContent = metaBits.join(" · ");
+    left.appendChild(meta);
+  }
+
+  const days = getTripDays(trip);
+  const badge = document.createElement("span");
+  badge.className = "trip-badge";
+  badge.textContent = `${days}d`;
+
+  btn.appendChild(left);
+  btn.appendChild(badge);
+  btn.addEventListener("click", () => {
+    switchTab("library");
+    library.openTripDetail(trip.id);
+  });
+  return btn;
+}
+
 // --- Calendar tab: Days view ---
 function getFilteredEntries() {
   if (state.calFilter === "all") return state.entries;
   return state.entries.filter((e) => normalizeCategoryKey(e.category) === state.calFilter);
+}
+
+function getTripsForDate(dateKey) {
+  if (state.calFilter !== "all" && state.calFilter !== "travel") return [];
+  return (state.trips || []).filter((t) => t.start_date <= dateKey && t.end_date >= dateKey);
+}
+
+function getTripsForRange(startKey, endKey) {
+  return (state.trips || []).filter((t) => t.start_date <= endKey && t.end_date >= startKey);
 }
 
 function renderCalendarFilters() {
@@ -484,6 +767,7 @@ function renderCalendar() {
     year: "numeric",
   });
 
+  // Dots represent actual logged entries only
   const dotsByDate = {};
   for (const entry of getFilteredEntries()) {
     const normCat = normalizeCategoryKey(entry.category);
@@ -491,9 +775,41 @@ function renderCalendar() {
     dotsByDate[entry.entry_date].add(normCat);
   }
 
-  calendarGrid.innerHTML = "";
   const firstDayOffset = (new Date(year, monthIndex, 1).getDay() + 6) % 7;
   const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const monthStart = formatDateKey(year, monthIndex, 1);
+  const monthEnd = formatDateKey(year, monthIndex, daysInMonth);
+
+  // Continuous lines for multi-day trips (up to 2 non-jumping lanes)
+  const tripsByDate = {};
+  let maxLanes = 0;
+
+  if (state.calFilter === "all" || state.calFilter === "travel") {
+    const monthTrips = getTripsForRange(monthStart, monthEnd).sort(
+      (a, b) => a.start_date.localeCompare(b.start_date) || b.end_date.localeCompare(a.end_date)
+    );
+    const laneEndDates = [];
+    for (const trip of monthTrips) {
+      let lane = laneEndDates.findIndex((endDate) => endDate < trip.start_date);
+      if (lane === -1) lane = laneEndDates.length;
+      laneEndDates[lane] = trip.end_date;
+
+      if (lane < 2) {
+        maxLanes = Math.max(maxLanes, lane + 1);
+        const from = trip.start_date > monthStart ? trip.start_date : monthStart;
+        const to = trip.end_date < monthEnd ? trip.end_date : monthEnd;
+        const startDay = Number(from.slice(8));
+        const endDay = Number(to.slice(8));
+        for (let d = startDay; d <= endDay; d++) {
+          const dKey = formatDateKey(year, monthIndex, d);
+          if (!tripsByDate[dKey]) tripsByDate[dKey] = [];
+          tripsByDate[dKey][lane] = trip;
+        }
+      }
+    }
+  }
+
+  calendarGrid.innerHTML = "";
 
   for (let i = 0; i < firstDayOffset; i++) {
     const empty = document.createElement("div");
@@ -503,6 +819,8 @@ function renderCalendar() {
 
   for (let day = 1; day <= daysInMonth; day++) {
     const dateKey = formatDateKey(year, monthIndex, day);
+    const colIndex = (firstDayOffset + day - 1) % 7;
+
     const cell = document.createElement("button");
     cell.type = "button";
     cell.className = "cal-day";
@@ -513,10 +831,36 @@ function renderCalendar() {
     num.textContent = String(day);
     cell.appendChild(num);
 
+    if (maxLanes > 0) {
+      const tripSlot = document.createElement("div");
+      tripSlot.className = "cal-trip-slot" + (maxLanes >= 2 ? " two-lanes" : "");
+      for (let lane = 0; lane < maxLanes; lane++) {
+        const trip = tripsByDate[dateKey]?.[lane];
+        const seg = document.createElement("span");
+        seg.className = "cal-trip-seg";
+        if (!trip) {
+          seg.classList.add("spacer");
+        } else {
+          if (lane === 1) seg.classList.add("lane-alt");
+          if (dateKey === trip.start_date) seg.classList.add("start");
+          if (dateKey === trip.end_date) seg.classList.add("end");
+          if (colIndex === 0) seg.classList.add("row-start");
+          if (colIndex === 6) seg.classList.add("row-end");
+        }
+        tripSlot.appendChild(seg);
+      }
+      cell.appendChild(tripSlot);
+    }
+
     const dotsWrap = document.createElement("div");
     dotsWrap.className = "cal-dots";
     if (dotsByDate[dateKey]) {
-      for (const catKey of Array.from(dotsByDate[dateKey]).slice(0, 4)) {
+      const catList = Array.from(dotsByDate[dateKey]).sort((a, b) => {
+        if (a === "achievement") return -1;
+        if (b === "achievement") return 1;
+        return 0;
+      });
+      for (const catKey of catList.slice(0, 4)) {
         const dot = document.createElement("span");
         dot.className = "cal-dot";
         dot.style.backgroundColor = getCategoryConfig(catKey).color;
@@ -541,7 +885,9 @@ function renderDayEntries() {
   dayEntriesList.innerHTML = "";
 
   const dayEntries = getFilteredEntries().filter((e) => e.entry_date === state.selectedDate);
-  if (dayEntries.length === 0) {
+  const dayTrips = getTripsForDate(state.selectedDate);
+
+  if (dayEntries.length === 0 && dayTrips.length === 0) {
     const empty = document.createElement("p");
     empty.className = "diary-empty";
     empty.textContent = state.calFilter === "all" ? "No logs for this day." : "No matching logs for this day.";
@@ -549,7 +895,17 @@ function renderDayEntries() {
     return;
   }
 
-  for (const entry of dayEntries) {
+  // Always pin Bigger Achievements at the very top of the day
+  const achievements = dayEntries.filter((e) => normalizeCategoryKey(e.category) === "achievement");
+  const regularEntries = dayEntries.filter((e) => normalizeCategoryKey(e.category) !== "achievement");
+
+  for (const entry of achievements) {
+    dayEntriesList.appendChild(createDiaryRow(entry));
+  }
+  for (const trip of dayTrips) {
+    dayEntriesList.appendChild(createTripBanner(trip));
+  }
+  for (const entry of regularEntries) {
     dayEntriesList.appendChild(createDiaryRow(entry));
   }
 }
@@ -585,9 +941,15 @@ function getMonthWeeks(year, monthIndex) {
   return weeks;
 }
 
-function summarizeWeekEntries(entries) {
+function summarizeWeekEntries(entries, catKey = null) {
   const countLabel = `${entries.length} ${entries.length === 1 ? "log" : "logs"}`;
   const parts = [countLabel];
+
+  if (catKey === "travel") {
+    const materialsMap = new Map(state.materials.map((m) => [m.id, m]));
+    const spent = entries.reduce((s, e) => s + getMuseumEntryPrice(e, materialsMap), 0);
+    if (spent > 0) parts.push(formatPLN(spent));
+  }
 
   const totalMin = entries.reduce((s, e) => s + (Number(e.details?.duration_min) || 0), 0);
   const totalPages = entries.reduce((s, e) => s + (Number(e.details?.pages) || 0), 0);
@@ -598,6 +960,7 @@ function summarizeWeekEntries(entries) {
   if (totalMin > 0) parts.push(`${Math.round(totalMin)} min`);
 
   const ratings = entries
+    .filter((e) => normalizeCategoryKey(e.category) !== "achievement")
     .map((e) => e.rating ?? e.details?.rating)
     .filter((r) => r !== null && r !== undefined && r !== "")
     .map(Number);
@@ -644,13 +1007,14 @@ function renderWeeks() {
     for (const d of week.days) {
       if (entriesByDate.has(d.key)) weekEntries.push(...entriesByDate.get(d.key));
     }
+    const weekTrips = getTripsForRange(week.weekStart, week.weekEnd);
 
     const row = document.createElement("button");
     row.type = "button";
     row.className = "week-row";
     if (week.key === todayWeekKey) row.classList.add("current");
     if (week.key === state.selectedWeekKey) row.classList.add("selected");
-    if (weekEntries.length > 0) row.classList.add("has-logs");
+    if (weekEntries.length > 0 || weekTrips.length > 0) row.classList.add("has-logs");
 
     const badge = document.createElement("span");
     badge.className = "week-badge";
@@ -671,7 +1035,8 @@ function renderWeeks() {
       mini.className = "week-mini-day";
       if (!d.inMonth) mini.classList.add("outside");
       if (d.key === todayKey) mini.classList.add("is-today");
-      if (entriesByDate.has(d.key)) mini.classList.add("has-entry");
+      const hasTripHere = weekTrips.some((t) => t.start_date <= d.key && t.end_date >= d.key);
+      if (entriesByDate.has(d.key) || hasTripHere) mini.classList.add("has-entry");
 
       const num = document.createElement("span");
       num.textContent = String(d.dayNum);
@@ -689,8 +1054,11 @@ function renderWeeks() {
 
     const countEl = document.createElement("span");
     countEl.className = "week-count";
-    countEl.textContent = weekEntries.length === 0 ? "0" : `${weekEntries.length} ${weekEntries.length === 1 ? "log" : "logs"}`;
+    countEl.textContent = weekEntries.length === 0
+      ? (weekTrips.length > 0 ? `${weekTrips.length} ${weekTrips.length === 1 ? "trip" : "trips"}` : "0")
+      : `${weekEntries.length} ${weekEntries.length === 1 ? "log" : "logs"}`;
     right.appendChild(countEl);
+
     const qBadge = getQuotaWeekBadge(week, state);
     if (qBadge) {
       const qPill = document.createElement("span");
@@ -708,7 +1076,9 @@ function renderWeeks() {
       right.appendChild(qPill);
     }
 
-    const uniqueCats = Array.from(new Set(weekEntries.map((e) => normalizeCategoryKey(e.category)))).slice(0, 5);
+    const catSet = new Set(weekEntries.map((e) => normalizeCategoryKey(e.category)));
+    if (weekTrips.length > 0) catSet.add("travel");
+    const uniqueCats = Array.from(catSet).slice(0, 5);
     if (uniqueCats.length > 0) {
       const dots = document.createElement("div");
       dots.className = "week-dots";
@@ -871,7 +1241,15 @@ function renderWeekDetail(week, entriesByDate) {
   for (const d of week.days) {
     if (entriesByDate.has(d.key)) weekEntries.push(...entriesByDate.get(d.key));
   }
-  weekEntries.sort((a, b) => b.entry_date.localeCompare(a.entry_date) || b.created_at.localeCompare(a.created_at));
+  weekEntries.sort((a, b) => {
+    const dateCmp = b.entry_date.localeCompare(a.entry_date);
+    if (dateCmp !== 0) return dateCmp;
+    const aAch = normalizeCategoryKey(a.category) === "achievement" ? 1 : 0;
+    const bAch = normalizeCategoryKey(b.category) === "achievement" ? 1 : 0;
+    if (aAch !== bAch) return bAch - aAch;
+    return (b.created_at || "").localeCompare(a.created_at || "");
+  });
+  const weekTrips = getTripsForRange(week.weekStart, week.weekEnd);
 
   if (state.selectedWeekCategory !== null) {
     const backBtn = document.createElement("button");
@@ -891,6 +1269,7 @@ function renderWeekDetail(week, entriesByDate) {
     const catEntries = state.selectedWeekCategory === "all"
       ? weekEntries
       : weekEntries.filter((e) => normalizeCategoryKey(e.category) === state.selectedWeekCategory);
+    const showTripsHere = state.selectedWeekCategory === "all" || state.selectedWeekCategory === "travel";
 
     const header = document.createElement("div");
     header.className = "week-detail-header";
@@ -909,7 +1288,13 @@ function renderWeekDetail(week, entriesByDate) {
     const group = document.createElement("div");
     group.className = "diary-group";
 
-    if (catEntries.length === 0) {
+    if (showTripsHere && weekTrips.length > 0) {
+      for (const trip of weekTrips) {
+        group.appendChild(createTripBanner(trip));
+      }
+    }
+
+    if (catEntries.length === 0 && !(showTripsHere && weekTrips.length > 0)) {
       const empty = document.createElement("p");
       empty.className = "diary-empty";
       empty.textContent = "No logs in this category for this week.";
@@ -941,6 +1326,16 @@ function renderWeekDetail(week, entriesByDate) {
   header.appendChild(title);
   header.appendChild(sub);
   weekDetailEl.appendChild(header);
+
+  if (weekTrips.length > 0) {
+    const tripGroup = document.createElement("div");
+    tripGroup.className = "diary-group";
+    tripGroup.style.marginBottom = "12px";
+    for (const trip of weekTrips) {
+      tripGroup.appendChild(createTripBanner(trip));
+    }
+    weekDetailEl.appendChild(tripGroup);
+  }
 
   const group = document.createElement("div");
   group.className = "diary-group";
@@ -988,7 +1383,7 @@ function renderWeekDetail(week, entriesByDate) {
 
     const meta = document.createElement("span");
     meta.className = "week-cat-meta";
-    meta.textContent = summarizeWeekEntries(catEntries);
+    meta.textContent = summarizeWeekEntries(catEntries, catKey);
 
     info.appendChild(name);
     info.appendChild(meta);
@@ -1056,6 +1451,9 @@ async function deleteEntry(entryId) {
     return;
   }
   state.entries = state.entries.filter((e) => e.id !== entryId);
+  if (state.editingEntryId === entryId) {
+    exitEditMode({ resetDate: true });
+  }
   renderCalendar();
   renderDayEntries();
   renderWeeks();
@@ -1148,6 +1546,97 @@ function createToggleRow({ id, title, subtitle, checked = false }) {
   return { row: label, checkbox: cb };
 }
 
+function populateTripOptions(selectEl, dateKey) {
+  const trips = [...(state.trips || [])];
+  if (state.logTripId && !trips.some((t) => t.id === state.logTripId)) {
+    state.logTripId = null;
+  }
+
+  selectEl.innerHTML = "";
+  const noneOpt = document.createElement("option");
+  noneOpt.value = "";
+  noneOpt.textContent = "— No trip —";
+  selectEl.appendChild(noneOpt);
+
+  trips.sort((a, b) => {
+    const aMatch = dateKey && a.start_date <= dateKey && a.end_date >= dateKey ? 1 : 0;
+    const bMatch = dateKey && b.start_date <= dateKey && b.end_date >= dateKey ? 1 : 0;
+    if (aMatch !== bMatch) return bMatch - aMatch;
+    return (b.start_date || "").localeCompare(a.start_date || "");
+  });
+
+  for (const trip of trips) {
+    const opt = document.createElement("option");
+    opt.value = trip.id;
+    const matches = dateKey && trip.start_date <= dateKey && trip.end_date >= dateKey;
+    const range = trip.start_date === trip.end_date
+      ? formatShortDate(trip.start_date)
+      : `${formatShortDate(trip.start_date)}–${formatShortDate(trip.end_date)}`;
+    opt.textContent = `${trip.title} (${range})${matches ? " · matches date" : ""}`;
+    if (state.logTripId === trip.id) opt.selected = true;
+    selectEl.appendChild(opt);
+  }
+}
+
+function refreshTripSelectOptions() {
+  const sel = document.getElementById("log-trip-select");
+  if (!sel) return;
+  populateTripOptions(sel, logDateInput.value);
+}
+
+logDateInput.addEventListener("change", () => {
+  syncDateBoundsForTrip({ clamp: true, announce: true });
+  refreshTripSelectOptions();
+});
+
+function renderTripSelector(parent) {
+  const wrap = document.createElement("div");
+  wrap.className = "field-stack";
+
+  const top = document.createElement("div");
+  top.className = "rating-header";
+
+  const lbl = document.createElement("label");
+  lbl.className = "field-label";
+  lbl.htmlFor = "log-trip-select";
+  lbl.textContent = "Link to trip (optional)";
+
+  const newTripBtn = document.createElement("button");
+  newTripBtn.type = "button";
+  newTripBtn.className = "text-pill";
+  newTripBtn.textContent = "+ New trip";
+  newTripBtn.addEventListener("click", () => {
+    switchTab("library");
+    library.openTripForm(null);
+  });
+
+  top.appendChild(lbl);
+  top.appendChild(newTripBtn);
+  wrap.appendChild(top);
+
+  if ((state.trips || []).length === 0) {
+    const hint = document.createElement("span");
+    hint.className = "field-hint";
+    hint.textContent = "No trips yet — tap + New trip to create one.";
+    wrap.appendChild(hint);
+    parent.appendChild(wrap);
+    return;
+  }
+
+  const select = document.createElement("select");
+  select.id = "log-trip-select";
+  select.className = "bare-select";
+  populateTripOptions(select, logDateInput.value);
+  select.addEventListener("change", () => {
+    state.logTripId = select.value || null;
+    syncDateBoundsForTrip({ clamp: true, announce: true });
+    refreshTripSelectOptions();
+  });
+
+  wrap.appendChild(select);
+  parent.appendChild(wrap);
+}
+
 function renderLogCategoryPills() {
   logCategoryPills.innerHTML = "";
 
@@ -1172,6 +1661,8 @@ function renderLogCategoryPills() {
       state.logMaterialId = null;
       state.logSeasonId = null;
       state.logEpisodeIds = [];
+      state.logStageId = null;
+      state.logTripId = null;
       renderLogCategoryPills();
       renderLogSubcategoryPills();
       renderLogDynamicFields();
@@ -1203,6 +1694,8 @@ function renderLogSubcategoryPills() {
       state.logMaterialId = null;
       state.logSeasonId = null;
       state.logEpisodeIds = [];
+      state.logStageId = null;
+      state.logTripId = null;
       renderLogSubcategoryPills();
       renderLogDynamicFields();
     });
@@ -1284,21 +1777,47 @@ function renderSourceSelect(parent, sources) {
   parent.appendChild(wrap);
 }
 
-function renderLogDynamicFields() {
-  logDynamicFields.innerHTML = "";
+function subLabelForFinish(sub) {
+  return sub === "audiobook" ? "Finish audiobook" : "Finish book";
+}
+
+function renderDynamicFieldsInner() {
   const catCfg = CATEGORIES[state.logCategory];
   const cfg = getActiveLogConfig();
   const sources = cfg.sources || [];
 
-  // 1. Non-material categories (Gym, Running, Hiking, Language)
+  // 1. Non-material categories (Gym, Running, Hiking, Yoga, Language, Bigger Achievements)
   if (!catCfg.hasMaterials) {
     for (const field of cfg.fields || []) {
       appendFieldInput(logDynamicFields, field);
     }
+    if (state.logCategory === "hiking") {
+      renderTripSelector(logDynamicFields);
+    }
     return;
   }
 
-  // 2. Material picker for Books, Film, Projects
+  // 2. Travel -> Trip quick-switch banner right above museum picker
+  if (state.logCategory === "travel") {
+    const tripBanner = document.createElement("div");
+    tripBanner.className = "trip-action-banner";
+    const info = document.createElement("span");
+    info.className = "trip-action-text";
+    info.textContent = "Adding a multi-day trip (dates, countries, cities, expenses)?";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mini-action-btn primary";
+    btn.textContent = "+ New trip";
+    btn.addEventListener("click", () => {
+      switchTab("library");
+      library.openTripForm(null);
+    });
+    tripBanner.appendChild(info);
+    tripBanner.appendChild(btn);
+    logDynamicFields.appendChild(tripBanner);
+  }
+
+  // 3. Material picker for Books, Film, Projects, Travel (Museums)
   const matching = getMatchingMaterials();
   const pickerWrap = document.createElement("div");
   pickerWrap.className = "field-stack";
@@ -1338,25 +1857,31 @@ function renderLogDynamicFields() {
     for (const m of groupItems) {
       const opt = document.createElement("option");
       opt.value = m.id;
-      opt.textContent = m.creator ? `${m.title} — ${m.creator}` : m.title;
+      if (m.subcategory === "museum") {
+        const loc = [m.meta?.city, m.meta?.country].filter(Boolean).join(", ");
+        opt.textContent = loc ? `${m.title} — ${loc}` : m.title;
+      } else {
+        opt.textContent = m.creator ? `${m.title} — ${m.creator}` : m.title;
+      }
       if (state.logMaterialId === m.id) opt.selected = true;
       og.appendChild(opt);
     }
     matSelect.appendChild(og);
   }
 
-  // Clear stale materialId if it no longer exists
   const selectedMat = matching.find((m) => m.id === state.logMaterialId) || null;
   if (!selectedMat) {
     state.logMaterialId = null;
     state.logSeasonId = null;
     state.logEpisodeIds = [];
+    state.logStageId = null;
   }
 
   matSelect.addEventListener("change", () => {
     state.logMaterialId = matSelect.value || null;
     state.logSeasonId = null;
     state.logEpisodeIds = [];
+    state.logStageId = null;
     renderLogDynamicFields();
   });
 
@@ -1366,27 +1891,108 @@ function renderLogDynamicFields() {
 
   // Manual fallback when no library item selected
   if (!selectedMat) {
-    renderSourceSelect(logDynamicFields, sources);
+    if (state.logCategory === "travel") {
+      renderTripSelector(logDynamicFields);
+    }
+    if (state.logCategory !== "books") {
+      renderSourceSelect(logDynamicFields, sources);
+    }
     for (const field of cfg.fields || []) {
       appendFieldInput(logDynamicFields, field);
+    }
+    if (state.logCategory === "books") {
+      const { row, checkbox } = createToggleRow({
+        id: "log-finish-material",
+        title: subLabelForFinish(state.logSubcategory),
+        subtitle: "Check to unlock rating (1–10)",
+      });
+      checkbox.addEventListener("change", () => syncRatingVisibility());
+      logDynamicFields.appendChild(row);
     }
     return;
   }
 
-  // Progress hint for selected material
-  const stats = computeMaterialProgress(selectedMat, state);
+  const matStats = computeMaterialProgress(selectedMat, state);
   const sub = state.logSubcategory;
 
-  if (sub === "book") {
-    const remaining = stats.totalPages > 0 ? Math.max(0, stats.totalPages - stats.pagesRead) : null;
+  if (sub === "museum") {
+    const addr = [selectedMat.meta?.street, selectedMat.meta?.city, selectedMat.meta?.country]
+      .filter((x) => x && String(x).trim())
+      .join(", ");
+    const basePrice = selectedMat.meta?.ticket_price_pln !== undefined && selectedMat.meta?.ticket_price_pln !== null
+      ? Number(selectedMat.meta.ticket_price_pln)
+      : 0;
+    const hintBits = [];
+    if (addr) hintBits.push(addr);
+    hintBits.push(basePrice > 0 ? `Default ticket: ${formatPLN(basePrice)}` : "Free entry");
+    if (matStats.logs.length > 0) hintBits.push(`Visited ${matStats.logs.length}×`);
+
     const hint = document.createElement("div");
     hint.className = "mat-hint-box";
-    hint.textContent = stats.totalPages > 0
-      ? `Progress: ${stats.pagesRead} / ${stats.totalPages} pages (${stats.pct}%) · ${remaining} left${stats.totalMin ? ` · ${formatDuration(stats.totalMin)}` : ""}`
-      : `Progress: ${stats.pagesRead} pages read${stats.totalMin ? ` · ${formatDuration(stats.totalMin)}` : ""}`;
+    hint.textContent = hintBits.join(" · ");
     logDynamicFields.appendChild(hint);
 
-    renderSourceSelect(logDynamicFields, sources);
+    renderTripSelector(logDynamicFields);
+
+    const defaultPrice = !state.editingEntryId
+      && selectedMat.meta?.ticket_price_pln !== undefined
+      && selectedMat.meta?.ticket_price_pln !== null
+      ? selectedMat.meta.ticket_price_pln
+      : "";
+
+    appendFieldInput(
+      logDynamicFields,
+      {
+        key: "ticket_price_pln",
+        label: "Ticket paid (PLN, optional — auto-added to trip)",
+        type: "number",
+        min: 0,
+        step: 0.01,
+        placeholder: basePrice > 0 ? `Default ${basePrice} PLN` : "0 or blank = Free",
+      },
+      { defaultValue: defaultPrice }
+    );
+
+    appendFieldInput(logDynamicFields, {
+      key: "duration_min",
+      label: "Duration (min, optional)",
+      type: "number",
+      min: 1,
+      placeholder: "90",
+    });
+
+    const { row } = createToggleRow({
+      id: "log-finish-material",
+      title: "Mark museum as visited",
+      subtitle: selectedMat.status === "completed" ? "Already marked visited (keeps original date)" : "Sets status to Completed",
+      checked: !state.editingEntryId,
+    });
+    logDynamicFields.appendChild(row);
+    return;
+  }
+
+  if (sub === "book") {
+    const otherLogs = state.entries.filter(
+      (e) => e.material_id === selectedMat.id && e.id !== state.editingEntryId
+    );
+    const pagesReadOther = otherLogs.reduce((sum, e) => sum + (Number(e.details?.pages) || 0), 0);
+    const minOther = otherLogs.reduce((sum, e) => sum + (Number(e.details?.duration_min) || 0), 0);
+    const remaining = matStats.totalPages > 0 ? Math.max(0, matStats.totalPages - pagesReadOther) : null;
+    const pctOther = matStats.totalPages > 0 ? Math.min(100, Math.round((pagesReadOther / matStats.totalPages) * 100)) : null;
+
+    const hintBits = [];
+    if (selectedMat.meta?.source) hintBits.push(selectedMat.meta.source);
+    if (matStats.totalPages > 0) {
+      hintBits.push(`Progress: ${pagesReadOther} / ${matStats.totalPages} pages (${pctOther}%) · ${remaining} left`);
+    } else {
+      hintBits.push(`Progress: ${pagesReadOther} pages read`);
+    }
+    if (minOther > 0) hintBits.push(formatDuration(minOther));
+
+    const hint = document.createElement("div");
+    hint.className = "mat-hint-box";
+    hint.textContent = hintBits.join(" · ");
+    logDynamicFields.appendChild(hint);
 
     const pagesInput = appendFieldInput(logDynamicFields, {
       key: "pages",
@@ -1409,40 +2015,56 @@ function renderLogDynamicFields() {
     const { row, checkbox } = createToggleRow({
       id: "log-finish-material",
       title: "Finish book",
-      subtitle: remaining !== null
-        ? `Auto-fills remaining ${remaining} ${remaining === 1 ? "page" : "pages"} & marks completed`
-        : "Marks book as completed",
+      subtitle: state.editingEntryId
+        ? "Marks book completed & unlocks rating (1–10)"
+        : remaining !== null
+          ? (remaining > 0
+            ? `Auto-fills remaining ${remaining} ${remaining === 1 ? "page" : "pages"} & unlocks rating`
+            : "Marks book completed & unlocks rating (1–10)")
+          : "Marks book completed & unlocks rating (1–10)",
     });
     checkbox.addEventListener("change", () => {
-      if (checkbox.checked) {
-        if (remaining !== null) {
-          pagesInput.value = String(remaining);
-          pagesInput.readOnly = true;
-          pagesInput.required = false;
+      if (!state.editingEntryId) {
+        if (checkbox.checked) {
+          if (remaining !== null) {
+            if (remaining > 0) {
+              pagesInput.value = String(remaining);
+            } else {
+              pagesInput.value = "";
+              pagesInput.placeholder = "0 left";
+            }
+            pagesInput.readOnly = true;
+            pagesInput.required = false;
+          } else {
+            pagesInput.required = false;
+          }
         } else {
-          pagesInput.required = false;
-        }
-      } else {
-        pagesInput.readOnly = false;
-        pagesInput.required = true;
-        if (remaining !== null && pagesInput.value === String(remaining)) {
-          pagesInput.value = "";
+          pagesInput.readOnly = false;
+          pagesInput.required = true;
+          pagesInput.placeholder = remaining !== null && remaining > 0 ? String(remaining) : "35";
+          if (remaining !== null && remaining > 0 && pagesInput.value === String(remaining)) {
+            pagesInput.value = "";
+          }
         }
       }
+      syncRatingVisibility();
     });
     logDynamicFields.appendChild(row);
     return;
   }
 
   if (sub === "audiobook") {
+    const hintBits = [];
+    if (selectedMat.meta?.source) hintBits.push(selectedMat.meta.source);
+    hintBits.push(
+      matStats.totalDur > 0
+        ? `Listened: ${formatDuration(matStats.totalMin) || "0 min"} / ${formatDuration(matStats.totalDur)} (${matStats.pct}%)`
+        : `Listened: ${formatDuration(matStats.totalMin) || "0 min"} so far`
+    );
     const hint = document.createElement("div");
     hint.className = "mat-hint-box";
-    hint.textContent = stats.totalDur > 0
-      ? `Listened: ${formatDuration(stats.totalMin) || "0 min"} / ${formatDuration(stats.totalDur)} (${stats.pct}%)`
-      : `Listened: ${formatDuration(stats.totalMin) || "0 min"} so far`;
+    hint.textContent = hintBits.join(" · ");
     logDynamicFields.appendChild(hint);
-
-    renderSourceSelect(logDynamicFields, sources);
 
     appendFieldInput(logDynamicFields, {
       key: "duration_min",
@@ -1453,22 +2075,23 @@ function renderLogDynamicFields() {
       placeholder: "40",
     });
 
-    const { row } = createToggleRow({
+    const { row, checkbox } = createToggleRow({
       id: "log-finish-material",
       title: "Finish audiobook",
-      subtitle: "Marks audiobook as completed",
+      subtitle: "Marks audiobook completed & unlocks rating (1–10)",
     });
+    checkbox.addEventListener("change", () => syncRatingVisibility());
     logDynamicFields.appendChild(row);
     return;
   }
 
   if (sub === "movie" || sub === "short_film") {
-    if (stats.logs.length > 0 || stats.runtimeMin > 0) {
+    if (matStats.logs.length > 0 || matStats.runtimeMin > 0) {
       const hint = document.createElement("div");
       hint.className = "mat-hint-box";
       const bits = [];
-      if (stats.runtimeMin > 0) bits.push(`Runtime: ${stats.runtimeMin} min`);
-      if (stats.logs.length > 0) bits.push(`Previously logged ${stats.logs.length}×`);
+      if (matStats.runtimeMin > 0) bits.push(`Runtime: ${matStats.runtimeMin} min`);
+      if (matStats.logs.length > 0) bits.push(`Previously logged ${matStats.logs.length}×`);
       hint.textContent = bits.join(" · ");
       logDynamicFields.appendChild(hint);
     }
@@ -1484,14 +2107,14 @@ function renderLogDynamicFields() {
         min: 1,
         placeholder: sub === "short_film" ? "15" : "109",
       },
-      { defaultValue: stats.runtimeMin > 0 ? stats.runtimeMin : "" }
+      { defaultValue: !state.editingEntryId && matStats.runtimeMin > 0 ? matStats.runtimeMin : "" }
     );
 
     const { row } = createToggleRow({
       id: "log-finish-material",
       title: "Mark as completed",
       subtitle: selectedMat.status === "completed" ? "Already completed (rewatch keeps original date)" : "Sets status to Completed",
-      checked: true,
+      checked: !state.editingEntryId,
     });
     logDynamicFields.appendChild(row);
     return;
@@ -1504,12 +2127,11 @@ function renderLogDynamicFields() {
 
     const hint = document.createElement("div");
     hint.className = "mat-hint-box";
-    hint.textContent = stats.totalEps > 0
-      ? `Series progress: ${stats.watchedCount} / ${stats.totalEps} ep (${stats.pct}%)${stats.totalMin ? ` · ${formatDuration(stats.totalMin)}` : ""}`
+    hint.textContent = matStats.totalEps > 0
+      ? `Series progress: ${matStats.watchedCount} / ${matStats.totalEps} ep (${matStats.pct}%)${matStats.totalMin ? ` · ${formatDuration(matStats.totalMin)}` : ""}`
       : "No episodes added yet — you can still log the whole series or add episodes in Library.";
     logDynamicFields.appendChild(hint);
 
-    // Season picker
     if (seasons.length > 0) {
       const sWrap = document.createElement("div");
       sWrap.className = "field-stack";
@@ -1550,7 +2172,6 @@ function renderLogDynamicFields() {
       logDynamicFields.appendChild(sWrap);
     }
 
-    // Episode checklist when a season is selected
     const selectedSeason = seasons.find((s) => s.id === state.logSeasonId) || null;
     let seasonEps = [];
     if (selectedSeason) {
@@ -1579,7 +2200,9 @@ function renderLogDynamicFields() {
           cb.type = "checkbox";
           cb.checked = state.logEpisodeIds.includes(ep.id);
           cb.addEventListener("change", () => {
-            if (cb.checked) {
+            if (state.editingEntryId) {
+              state.logEpisodeIds = cb.checked ? [ep.id] : [];
+            } else if (cb.checked) {
               if (!state.logEpisodeIds.includes(ep.id)) state.logEpisodeIds.push(ep.id);
             } else {
               state.logEpisodeIds = state.logEpisodeIds.filter((id) => id !== ep.id);
@@ -1592,7 +2215,7 @@ function renderLogDynamicFields() {
           item.appendChild(cb);
           item.appendChild(nameSpan);
 
-          if (stats.watchedIds.has(ep.id)) {
+          if (matStats.watchedIds.has(ep.id)) {
             const wTag = document.createElement("span");
             wTag.className = "ep-check-watched";
             wTag.textContent = "✓";
@@ -1615,7 +2238,7 @@ function renderLogDynamicFields() {
 
     renderSourceSelect(logDynamicFields, sources);
 
-    if (state.logEpisodeIds.length > 1) {
+    if (!state.editingEntryId && state.logEpisodeIds.length > 1) {
       const picked = seasonEps.filter((ep) => state.logEpisodeIds.includes(ep.id));
       const sumDur = picked.reduce((s, ep) => s + (Number(ep.duration_min) || 0), 0);
       const multiInfo = document.createElement("div");
@@ -1624,12 +2247,14 @@ function renderLogDynamicFields() {
       logDynamicFields.appendChild(multiInfo);
     } else {
       let defaultDur = "";
-      if (state.logEpisodeIds.length === 1) {
-        const ep = seasonEps.find((e) => e.id === state.logEpisodeIds[0]);
-        if (ep?.duration_min != null && ep.duration_min > 0) defaultDur = ep.duration_min;
-      } else if (selectedSeason && seasonEps.length > 0) {
-        const sDur = seasonEps.reduce((s, ep) => s + (Number(ep.duration_min) || 0), 0);
-        if (sDur > 0) defaultDur = sDur;
+      if (!state.editingEntryId) {
+        if (state.logEpisodeIds.length === 1) {
+          const ep = seasonEps.find((e) => e.id === state.logEpisodeIds[0]);
+          if (ep?.duration_min != null && ep.duration_min > 0) defaultDur = ep.duration_min;
+        } else if (selectedSeason && seasonEps.length > 0) {
+          const sDur = seasonEps.reduce((s, ep) => s + (Number(ep.duration_min) || 0), 0);
+          if (sDur > 0) defaultDur = sDur;
+        }
       }
       appendFieldInput(
         logDynamicFields,
@@ -1654,12 +2279,60 @@ function renderLogDynamicFields() {
   }
 
   if (sub === "project") {
+    const stages = (state.projectStages || [])
+      .filter((s) => s.material_id === selectedMat.id)
+      .sort((a, b) => (a.sort_order - b.sort_order) || (a.created_at || "").localeCompare(b.created_at || ""));
+
+    const hintBits = [];
+    if (selectedMat.meta?.environment) hintBits.push(selectedMat.meta.environment);
+    hintBits.push(
+      matStats.logs.length > 0
+        ? `Total logged: ${matStats.logs.length} ${matStats.logs.length === 1 ? "session" : "sessions"} · ${formatDuration(matStats.totalMin) || "0 min"}`
+        : "First session for this project"
+    );
     const hint = document.createElement("div");
     hint.className = "mat-hint-box";
-    hint.textContent = stats.logs.length > 0
-      ? `Total logged: ${stats.logs.length} ${stats.logs.length === 1 ? "session" : "sessions"} · ${formatDuration(stats.totalMin) || "0 min"}`
-      : "First session for this project";
+    hint.textContent = hintBits.join(" · ");
     logDynamicFields.appendChild(hint);
+
+    if (stages.length > 0) {
+      const stWrap = document.createElement("div");
+      stWrap.className = "field-stack";
+      const stLbl = document.createElement("label");
+      stLbl.className = "field-label";
+      stLbl.htmlFor = "log-stage-select";
+      stLbl.textContent = "Stage (optional)";
+      const stSelect = document.createElement("select");
+      stSelect.id = "log-stage-select";
+      stSelect.className = "bare-select";
+
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "— Whole project (no stage) —";
+      stSelect.appendChild(noneOpt);
+
+      if (!stages.some((s) => s.id === state.logStageId)) {
+        state.logStageId = null;
+      }
+
+      for (const st of stages) {
+        const opt = document.createElement("option");
+        opt.value = st.id;
+        opt.textContent = st.title;
+        if (state.logStageId === st.id) opt.selected = true;
+        stSelect.appendChild(opt);
+      }
+
+      stSelect.addEventListener("change", () => {
+        state.logStageId = stSelect.value || null;
+      });
+
+      stWrap.appendChild(stLbl);
+      stWrap.appendChild(stSelect);
+      logDynamicFields.appendChild(stWrap);
+    } else {
+      state.logStageId = null;
+    }
 
     appendFieldInput(logDynamicFields, {
       key: "duration_min",
@@ -1672,7 +2345,7 @@ function renderLogDynamicFields() {
 
     appendFieldInput(logDynamicFields, {
       key: "topic",
-      label: "Task / milestone (optional)",
+      label: "Task / note title (optional)",
       type: "text",
       placeholder: "e.g. Schematic review, Save system",
     });
@@ -1684,6 +2357,13 @@ function renderLogDynamicFields() {
     });
     logDynamicFields.appendChild(row);
   }
+}
+
+function renderLogDynamicFields() {
+  logDynamicFields.innerHTML = "";
+  renderDynamicFieldsInner();
+  syncDateBoundsForTrip({ clamp: false });
+  syncRatingVisibility();
 }
 
 function collectLogDetails() {
@@ -1728,6 +2408,92 @@ function syncRatingUI() {
   }
 }
 
+function syncRatingVisibility() {
+  if (state.logCategory === "achievement") {
+    logRatingCard.classList.add("hidden");
+    logRatingInput.value = "";
+    syncRatingUI();
+    return;
+  }
+  if (state.logCategory === "books") {
+    const finishCb = document.getElementById("log-finish-material");
+    const show = Boolean(finishCb?.checked);
+    logRatingCard.classList.toggle("hidden", !show);
+    if (!show) {
+      logRatingInput.value = "";
+      syncRatingUI();
+    }
+    return;
+  }
+  logRatingCard.classList.remove("hidden");
+}
+
+function startEditEntry(entry) {
+  const normCat = normalizeCategoryKey(entry.category);
+  const catCfg = CATEGORIES[normCat];
+  if (!catCfg) {
+    showToast("Cannot edit this entry type", "error");
+    return;
+  }
+
+  state.editingEntryId = entry.id;
+  state.editingOriginalEntry = entry;
+  logPageTitle.textContent = "Edit log";
+  logSaveBtn.textContent = "Update log";
+  logCancelEditBtn.classList.remove("hidden");
+
+  logDateInput.value = entry.entry_date;
+  state.logCategory = normCat;
+  const subKeys = catCfg.subcategories ? Object.keys(catCfg.subcategories) : [];
+  state.logSubcategory = entry.subcategory && subKeys.includes(entry.subcategory)
+    ? entry.subcategory
+    : (subKeys.length > 0 ? subKeys[0] : null);
+  state.logMaterialId = entry.material_id || null;
+  state.logSeasonId = entry.season_id || null;
+  state.logEpisodeIds = entry.episode_id ? [entry.episode_id] : [];
+  state.logStageId = entry.stage_id || null;
+  state.logTripId = entry.trip_id || null;
+  logNoteInput.value = entry.note || "";
+
+  const d = entry.details || {};
+  const rawR = normCat === "achievement" ? null : (entry.rating ?? d.rating ?? null);
+  const savedRating = rawR !== null && rawR !== undefined && rawR !== ""
+    ? String(Math.round(Number(rawR)))
+    : "";
+
+  renderLogCategoryPills();
+  renderLogSubcategoryPills();
+  renderLogDynamicFields();
+
+  // Hydrate rendered fields from saved entry details
+  for (const chipsDiv of logDynamicFields.querySelectorAll(".wrap-chips[data-key]")) {
+    const vals = Array.isArray(d[chipsDiv.dataset.key]) ? d[chipsDiv.dataset.key] : [];
+    for (const chip of chipsDiv.querySelectorAll(".chip")) {
+      chip.classList.toggle("active", vals.includes(chip.dataset.value));
+    }
+  }
+  for (const input of logDynamicFields.querySelectorAll("input[data-key]")) {
+    const val = d[input.dataset.key];
+    if (val !== undefined && val !== null) {
+      input.value = String(val);
+    }
+  }
+  const sourceEl = document.getElementById("log-source");
+  if (sourceEl && entry.source) {
+    sourceEl.value = entry.source;
+  }
+  const finishCb = document.getElementById("log-finish-material");
+  if (finishCb && normCat === "books" && (d.finished_book === true || savedRating !== "")) {
+    finishCb.checked = true;
+  }
+
+  logRatingInput.value = savedRating;
+  syncDateBoundsForTrip({ clamp: false });
+  syncRatingVisibility();
+  syncRatingUI();
+  switchTab("log");
+}
+
 logRatingInput.addEventListener("input", syncRatingUI);
 logRatingClear.addEventListener("click", () => {
   logRatingInput.value = "";
@@ -1738,16 +2504,19 @@ logForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   logSaveBtn.disabled = true;
 
+  const isEditing = Boolean(state.editingEntryId);
   const sourceEl = document.getElementById("log-source");
   const finishEl = document.getElementById("log-finish-material");
   const shouldFinish = Boolean(finishEl?.checked);
   const rawRating = logRatingInput.value.trim();
   let rating = null;
 
-  if (rawRating !== "") {
+  if (state.logCategory === "achievement" || (state.logCategory === "books" && !shouldFinish)) {
+    rating = null;
+  } else if (rawRating !== "") {
     const num = Number(rawRating);
-    if (Number.isNaN(num) || num < 1 || num > 10) {
-      showToast("Rating must be between 1 and 10", "error");
+    if (Number.isNaN(num) || !Number.isInteger(num) || num < 1 || num > 10) {
+      showToast("Rating must be a whole number (1–10)", "error");
       logSaveBtn.disabled = false;
       return;
     }
@@ -1756,45 +2525,35 @@ logForm.addEventListener("submit", async (event) => {
 
   const entryDate = logDateInput.value;
   const note = logNoteInput.value.trim();
-  const source = sourceEl && sourceEl.value ? sourceEl.value : null;
+  const source = state.logCategory === "books"
+    ? (isEditing ? (state.editingOriginalEntry?.source || null) : null)
+    : (sourceEl && sourceEl.value ? sourceEl.value : null);
+
   const catCfg = CATEGORIES[state.logCategory];
   const selectedMat = catCfg.hasMaterials && state.logMaterialId
     ? state.materials.find((m) => m.id === state.logMaterialId) || null
     : null;
+  const supportsTrip = state.logCategory === "hiking" || state.logCategory === "travel";
+  const tripId = supportsTrip ? (state.logTripId || null) : null;
+
+  if (tripId) {
+    const linkedTrip = (state.trips || []).find((t) => t.id === tripId);
+    if (linkedTrip && (entryDate < linkedTrip.start_date || entryDate > linkedTrip.end_date)) {
+      const rangeStr = linkedTrip.start_date === linkedTrip.end_date
+        ? formatShortDate(linkedTrip.start_date)
+        : `${formatShortDate(linkedTrip.start_date)} – ${formatShortDate(linkedTrip.end_date)}`;
+      showToast(`Date must be within trip (${rangeStr})`, "error");
+      logSaveBtn.disabled = false;
+      return;
+    }
+  }
 
   try {
-    let rowsToInsert = [];
+    let savedCount = 1;
 
-    if (selectedMat && selectedMat.subcategory === "series" && state.logSeasonId && state.logEpisodeIds.length > 1) {
-      const pickedEps = state.episodes.filter(
-        (ep) => ep.season_id === state.logSeasonId && state.logEpisodeIds.includes(ep.id)
-      );
-      rowsToInsert = pickedEps.map((ep) => ({
-        entry_date: entryDate,
-        category: "film",
-        subcategory: "series",
-        material_id: selectedMat.id,
-        season_id: state.logSeasonId,
-        episode_id: ep.id,
-        source,
-        rating,
-        details: ep.duration_min != null && ep.duration_min > 0 ? { duration_min: Number(ep.duration_min) } : {},
-        note,
-      }));
-    } else {
+    if (isEditing) {
       const details = collectLogDetails();
-
-      if (selectedMat && selectedMat.subcategory === "book" && shouldFinish) {
-        const stats = computeMaterialProgress(selectedMat, state);
-        if (stats.totalPages > 0) {
-          const remaining = Math.max(0, stats.totalPages - stats.pagesRead);
-          if (remaining > 0) details.pages = remaining;
-          else delete details.pages;
-        }
-        details.finished_book = true;
-      }
-
-      if (selectedMat && selectedMat.subcategory === "audiobook" && shouldFinish) {
+      if (state.logCategory === "books" && shouldFinish) {
         details.finished_book = true;
       }
 
@@ -1804,39 +2563,112 @@ logForm.addEventListener("submit", async (event) => {
       const episodeId = seasonId && state.logEpisodeIds.length === 1
         ? state.logEpisodeIds[0]
         : null;
+      const stageId = selectedMat && selectedMat.subcategory === "project"
+        ? (state.logStageId || null)
+        : null;
 
-      rowsToInsert = [{
-        entry_date: entryDate,
-        category: state.logCategory,
-        subcategory: state.logSubcategory,
-        material_id: selectedMat ? selectedMat.id : null,
-        season_id: seasonId,
-        episode_id: episodeId,
-        source,
-        rating,
-        details,
-        note,
-      }];
-    }
+      const { error } = await sb
+        .from("entries")
+        .update({
+          entry_date: entryDate,
+          category: state.logCategory,
+          subcategory: state.logSubcategory,
+          material_id: selectedMat ? selectedMat.id : null,
+          season_id: seasonId,
+          episode_id: episodeId,
+          stage_id: stageId,
+          trip_id: tripId,
+          source,
+          rating,
+          details,
+          note,
+        })
+        .eq("id", state.editingEntryId);
 
-    const { error } = await sb.from("entries").insert(rowsToInsert);
-    if (error) {
-      showToast(error.message, "error");
-      return;
+      if (error) {
+        showToast(error.message, "error");
+        return;
+      }
+    } else {
+      let rowsToInsert = [];
+
+      if (selectedMat && selectedMat.subcategory === "series" && state.logSeasonId && state.logEpisodeIds.length > 1) {
+        const pickedEps = state.episodes.filter(
+          (ep) => ep.season_id === state.logSeasonId && state.logEpisodeIds.includes(ep.id)
+        );
+        rowsToInsert = pickedEps.map((ep) => ({
+          entry_date: entryDate,
+          category: "film",
+          subcategory: "series",
+          material_id: selectedMat.id,
+          season_id: state.logSeasonId,
+          episode_id: ep.id,
+          stage_id: null,
+          trip_id: null,
+          source,
+          rating,
+          details: ep.duration_min != null && ep.duration_min > 0 ? { duration_min: Number(ep.duration_min) } : {},
+          note,
+        }));
+      } else {
+        const details = collectLogDetails();
+
+        if (selectedMat && selectedMat.subcategory === "book" && shouldFinish) {
+          const matStats = computeMaterialProgress(selectedMat, state);
+          if (matStats.totalPages > 0) {
+            const remaining = Math.max(0, matStats.totalPages - matStats.pagesRead);
+            if (remaining > 0) details.pages = remaining;
+            else delete details.pages;
+          }
+          details.finished_book = true;
+        } else if (state.logCategory === "books" && shouldFinish) {
+          details.finished_book = true;
+        }
+
+        const seasonId = selectedMat && selectedMat.subcategory === "series" && state.logSeasonId
+          ? state.logSeasonId
+          : null;
+        const episodeId = seasonId && state.logEpisodeIds.length === 1
+          ? state.logEpisodeIds[0]
+          : null;
+        const stageId = selectedMat && selectedMat.subcategory === "project"
+          ? (state.logStageId || null)
+          : null;
+
+        rowsToInsert = [{
+          entry_date: entryDate,
+          category: state.logCategory,
+          subcategory: state.logSubcategory,
+          material_id: selectedMat ? selectedMat.id : null,
+          season_id: seasonId,
+          episode_id: episodeId,
+          stage_id: stageId,
+          trip_id: tripId,
+          source,
+          rating,
+          details,
+          note,
+        }];
+      }
+
+      savedCount = rowsToInsert.length;
+      const { error } = await sb.from("entries").insert(rowsToInsert);
+      if (error) {
+        showToast(error.message, "error");
+        return;
+      }
     }
 
     if (selectedMat && shouldFinish && selectedMat.status !== "completed") {
       const { error: upErr } = await sb
         .from("materials")
-        .update({ status: "completed", completed_at: entryDate })
+        .update({
+          status: "completed",
+          completed_at: selectedMat.completed_at || entryDate,
+        })
         .eq("id", selectedMat.id);
       if (upErr) showToast("Saved log, but status update failed: " + upErr.message, "error");
     }
-
-    logNoteInput.value = "";
-    logRatingInput.value = "";
-    state.logEpisodeIds = [];
-    syncRatingUI();
 
     state.selectedDate = entryDate;
     state.selectedWeekKey = getISOWeekInfo(entryDate).key;
@@ -1845,17 +2677,23 @@ logForm.addEventListener("submit", async (event) => {
     state.currentMonth = new Date(y, m - 1, 1);
 
     await loadAllData();
-    renderLogDynamicFields();
+    exitEditMode({ resetDate: true });
     setCalendarMode("days");
     switchTab("calendar");
-    showToast(rowsToInsert.length > 1 ? `Saved ${rowsToInsert.length} episodes` : "Log saved", "success");
+    showToast(
+      isEditing
+        ? "Log updated"
+        : savedCount > 1
+          ? `Saved ${savedCount} episodes`
+          : "Log saved",
+      "success"
+    );
   } catch (err) {
     showToast(err.message || "Connection error", "error");
   } finally {
     logSaveBtn.disabled = false;
   }
 });
-
 
 // --- Tab navigation ---
 for (const btn of tabButtons) {
