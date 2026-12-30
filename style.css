@@ -2243,3 +2243,476 @@ body {
   color: rgba(245, 245, 247, 0.86);
   line-height: 1.35;
 }
+
+/* --- Pack 3: Stats (Travel, Ratings histogram, Milestones & Achievements) --- */
+.st-rating-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 12px 12px 0;
+}
+
+.st-rating-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 4px;
+  border-radius: 10px;
+  background-color: var(--surface-2);
+}
+
+.st-rating-stat-val {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-rating-stat-lbl {
+  font-size: 0.68rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.st-chart-fallback {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.st-sub-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.st-rating-note {
+  margin: 0;
+  padding: 0 14px 12px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.st-travel-note {
+  margin: 6px 4px 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.st-country-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.st-country-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.st-country-meta {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.st-milestone-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.st-milestone-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.st-milestone-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-milestone-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.st-milestone-val {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.st-milestone-sub {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.st-goal-ms-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+}
+
+.st-goal-ms-item + .st-goal-ms-item {
+  border-top: 0.5px solid var(--separator);
+}
+
+.st-show-more-btn {
+  width: 100%;
+  padding: 10px 14px;
+  margin-top: 8px;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--accent);
+  background-color: var(--surface);
+  border: none;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.st-show-more-btn:active {
+  background-color: var(--surface-2);
+}
+
+.st-ach-note {
+  font-size: 0.74rem;
+  color: var(--gold);
+  opacity: 0.85;
+  margin-left: 4px;
+}
+
+/* --- Stats v2: Analytics/Achievements tabs, drill-down list & Activity --- */
+.st-mode-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: 100%;
+  margin-bottom: 14px;
+}
+
+.st-mode-seg .seg-btn {
+  padding: 8px 12px;
+  font-size: 0.86rem;
+}
+
+.st-period-seg {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+.st-entry-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 16px;
+  background-color: var(--surface);
+  color: var(--text);
+  border: none;
+  border-radius: 16px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.st-entry-card:active {
+  background-color: var(--surface-2);
+}
+
+.st-entry-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.st-entry-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.st-entry-title {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.st-entry-sub {
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-list-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.st-list-topbar .week-back-btn {
+  margin-bottom: 0;
+}
+
+.st-list-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.st-list-title {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.st-list-count {
+  font-size: 0.82rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.st-list-search {
+  background-color: var(--surface);
+  margin-bottom: 10px;
+}
+
+.st-title-item {
+  display: flex;
+  flex-direction: column;
+  padding: 13px 14px 13px 16px;
+}
+
+.st-title-item + .st-title-item {
+  border-top: 0.5px solid var(--separator);
+}
+
+.st-title-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.st-title-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.st-activity-btn {
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--accent);
+  background-color: rgba(10, 132, 255, 0.14);
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.st-activity-btn.open {
+  background-color: var(--accent);
+  color: #ffffff;
+}
+
+.st-activity-list {
+  margin: 10px 0 2px 15px;
+  padding: 2px 12px;
+  background-color: var(--surface-2);
+  border-radius: 11px;
+  display: flex;
+  flex-direction: column;
+}
+
+.st-activity-row {
+  padding: 9px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.st-activity-row + .st-activity-row {
+  border-top: 0.5px solid var(--separator);
+}
+
+.st-activity-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.st-activity-date {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.st-activity-meta {
+  font-size: 0.8rem;
+  color: rgba(245, 245, 247, 0.82);
+}
+
+.st-activity-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.st-ach-year-row {
+  margin-bottom: 12px;
+}
+
+/* --- Stats v3: Records & Highlights + always-visible Achievements filters --- */
+.st-rec-group {
+  margin-bottom: 12px;
+}
+
+.st-rec-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px 4px;
+}
+
+.st-rec-group-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.st-rec-item {
+  display: flex;
+  flex-direction: column;
+  padding: 13px 14px 13px 16px;
+}
+
+.st-rec-item + .st-rec-item {
+  border-top: 0.5px solid var(--separator);
+}
+
+.st-rec-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.st-rec-kicker {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.st-rec-kicker.worst {
+  color: var(--danger);
+}
+
+.st-rec-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.st-rec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  background-color: var(--surface-2);
+  white-space: nowrap;
+}
+
+.st-rec-badge.rating {
+  color: var(--gold);
+  background-color: rgba(255, 214, 10, 0.12);
+}
+
+.st-rec-badge.worst {
+  color: var(--danger);
+  background-color: var(--danger-bg);
+}
+
+.st-rec-ties-list {
+  margin: 9px 0 0 15px;
+  padding: 2px 12px;
+  background-color: var(--surface-2);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+.st-rec-tie-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  font-size: 0.82rem;
+}
+
+.st-rec-tie-row + .st-rec-tie-row {
+  border-top: 0.5px solid var(--separator);
+}
+
+.st-rec-tie-title {
+  color: var(--text);
+  font-weight: 500;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.st-rec-tie-date {
+  font-size: 0.74rem;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.st-filter-lbl {
+  margin-bottom: 6px;
+}
