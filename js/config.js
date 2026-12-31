@@ -8,6 +8,74 @@ export const MATERIAL_STATUSES = {
   dropped: { label: "Dropped", color: "#ff453a" },
 };
 
+export const GYM_EXERCISES = {
+  Chest: [
+    "Flat Barbell Press",
+    "Barbell Incline Press",
+    "Dips",
+    "Flat Dumbbell Chest Press",
+    "Incline Dumbbell Chest Press",
+    "Push Ups",
+    "Chest Fly",
+    "Cable Fly",
+  ],
+  Back: [
+    "Pull-Ups",
+    "Barbell Rows",
+    "Deadlifts",
+    "Seated Cable Rows",
+    "Lat Pulldowns",
+    "T-Bar Row",
+    "ISO Lat Pull Down",
+    "Pull-Up Assist",
+  ],
+  Legs: [
+    "Deadlift",
+    "Leg Extension",
+    "Hip Thrust",
+    "Romanian Deadlift",
+    "Walking Lunges",
+    "Back Squat",
+    "Leg Press",
+    "Leg Curl",
+    "Calf Raises",
+  ],
+  Shoulders: [
+    "Barbell Standing Press",
+    "Seated Dumbbell Press",
+    "Front Raises",
+    "Shoulder Press Machine",
+  ],
+  Biceps: [
+    "Barbell Biceps Curl",
+    "Incline Biceps Curl",
+    "Concentration Curl",
+    "Hammer Curl",
+    "Preacher Curl",
+  ],
+  Triceps: [
+    "Triceps Dips",
+    "Overhead Triceps Extension",
+    "Skull Crushers",
+    "Cable Pushdowns",
+    "Grip Pushowns",
+  ],
+  Core: [
+    "Crunches",
+    "Plank",
+    "Knee To Elbow",
+    "Leg Raises",
+    "Mountain Climbers",
+    "Hanging Leg Raises",
+    "Russian Twists",
+  ],
+  Cardio: ["Run", "Bicycle"],
+};
+
+export const ALL_GYM_EXERCISES = Object.entries(GYM_EXERCISES).flatMap(([group, list]) =>
+  list.map((name) => ({ group, name }))
+);
+
 export const CATEGORIES = {
   gym: {
     label: "Gym",
@@ -21,7 +89,6 @@ export const CATEGORIES = {
         type: "chips",
         options: ["Chest", "Back", "Legs", "Shoulders", "Biceps", "Triceps", "Core", "Cardio"],
       },
-      { key: "top_weight_kg", label: "Top weight (kg, optional)", type: "number", min: 0, step: 0.5, placeholder: "e.g. 80" },
     ],
   },
   running: {
@@ -44,14 +111,67 @@ export const CATEGORIES = {
       { key: "duration_min", label: "Duration (min, optional)", type: "number", min: 1, placeholder: "180" },
     ],
   },
-  yoga: {
-    label: "Yoga",
+  other_sports: {
+    label: "Other Sports",
     color: "#2dd4bf",
     hasMaterials: false,
-    fields: [
-      { key: "yoga_type", label: "Yoga type (optional)", type: "text", placeholder: "e.g. Vinyasa, Hatha, Yin, Stretching" },
-      { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "45" },
-    ],
+    subcategories: {
+      yoga: {
+        label: "Yoga",
+        fields: [
+          { key: "yoga_type", label: "Yoga type (optional)", type: "text", placeholder: "e.g. Vinyasa, Hatha, Yin, Stretching" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "45" },
+        ],
+      },
+      swimming: {
+        label: "Swimming",
+        fields: [
+          { key: "distance_m", label: "Distance (m, optional)", type: "number", min: 0, step: 25, placeholder: "1000" },
+          { key: "laps", label: "Laps / lengths (optional)", type: "number", min: 0, placeholder: "40" },
+          { key: "stroke", label: "Style / stroke (optional)", type: "text", placeholder: "e.g. Freestyle, Breaststroke" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "45" },
+        ],
+      },
+      climbing: {
+        label: "Climbing",
+        fields: [
+          { key: "climb_style", label: "Style (optional)", type: "text", placeholder: "e.g. Bouldering, Lead, Top-rope" },
+          { key: "max_grade", label: "Max grade (optional)", type: "text", placeholder: "e.g. 6a+, V4" },
+          { key: "routes_count", label: "Routes / boulders (optional)", type: "number", min: 0, placeholder: "12" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "90" },
+        ],
+      },
+      squash: {
+        label: "Squash",
+        fields: [
+          { key: "opponent", label: "Opponent (optional)", type: "text", placeholder: "e.g. Adam" },
+          { key: "score", label: "Result / score (optional)", type: "text", placeholder: "e.g. 3–1" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "60" },
+        ],
+      },
+      rollerblading: {
+        label: "Rollerblading",
+        fields: [
+          { key: "distance_km", label: "Distance (km, optional)", type: "number", min: 0.1, step: 0.1, placeholder: "8.5" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "45" },
+        ],
+      },
+      ice_skating: {
+        label: "Ice Skating",
+        fields: [
+          { key: "place", label: "Rink / place (optional)", type: "text", placeholder: "e.g. Jantor" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "60" },
+        ],
+      },
+      other: {
+        label: "Other",
+        fields: [
+          { key: "sport_name", label: "Sport name", type: "text", required: true, placeholder: "e.g. Badminton, Cycling, Tennis" },
+          { key: "distance_km", label: "Distance (km, optional)", type: "number", min: 0.1, step: 0.1, placeholder: "10" },
+          { key: "duration_min", label: "Duration (min)", type: "number", required: true, min: 1, placeholder: "60" },
+        ],
+      },
+    },
   },
   language: {
     label: "Language",
@@ -163,11 +283,18 @@ export const CATEGORIES = {
   },
 };
 
-// Keeps any older Day 2 test rows (e.g. "reading" / "movies") mapped cleanly
 export function normalizeCategoryKey(key) {
   if (key === "reading") return "books";
   if (key === "movies") return "film";
+  if (key === "yoga") return "other_sports";
   return key;
+}
+
+export function getEffectiveSubcategory(entry) {
+  if (!entry) return null;
+  if (entry.subcategory) return entry.subcategory;
+  if (entry.category === "yoga") return "yoga";
+  return null;
 }
 
 export function getCategoryConfig(key) {

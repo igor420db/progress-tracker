@@ -1,6 +1,7 @@
 import {
   CATEGORIES,
   normalizeCategoryKey,
+  getEffectiveSubcategory,
   getCategoryConfig,
   getSubcategoryLabel,
 } from "./config.js";
@@ -20,6 +21,7 @@ import {
   getMuseumEntryPrice,
   getTripDays,
 } from "./library.js";
+import { getReachedGoals } from "./goals.js";
 
 const HABIT_CAT_KEYS = Object.keys(CATEGORIES).filter((k) => k !== "achievement");
 const LIST_PAGE_STEP = 30;
@@ -155,6 +157,39 @@ function getPeriodBounds(mode, anchor, allHabitEntries, allTrips) {
       ? `${formatShortDate(dates[0])} – ${formatShortDate(dates[dates.length - 1])}`
       : "No logs yet",
   };
+}
+
+function getGymEntryTopWeight(entry) {
+  const d = entry.details || {};
+  let best = 0;
+  let bestName = "";
+
+  if (Array.isArray(d.exercises) && d.exercises.length > 0) {
+    for (const ex of d.exercises) {
+      if (Array.isArray(ex.sets)) {
+        for (const s of ex.sets) {
+          const w = Number(s.weight_kg) || 0;
+          if (w > best) {
+            best = w;
+            bestName = ex.name || "";
+          }
+        }
+      } else {
+        const w = Number(ex.weight_kg) || 0;
+        if (w > best) {
+          best = w;
+          bestName = ex.name || "";
+        }
+      }
+    }
+  }
+
+  const legacy = Number(d.top_weight_kg) || 0;
+  if (legacy > best) {
+    best = legacy;
+    bestName = "";
+  }
+  return { weight: best, exerciseName: bestName };
 }
 
 function getNumericRating(entry) {
@@ -433,7 +468,6 @@ function buildRatingPair({ items, getRating, getTitle, getSub, getDate, keyPrefi
   const maxPick = pickExtreme(rated, getRating, "max");
   const minPick = pickExtreme(rated, getRating, "min");
 
-  // Show Best when max >= 5, OR when there's a higher score than the minimum
   if (maxPick && (maxPick.value >= 5 || (minPick && maxPick.value > minPick.value))) {
     const sorted = [...maxPick.items].sort((a, b) => (getDate(b) || "").localeCompare(getDate(a) || ""));
     out.push({
@@ -449,7 +483,6 @@ function buildRatingPair({ items, getRating, getTitle, getSub, getDate, keyPrefi
     });
   }
 
-  // Show Worst strictly when rating <= 4
   if (minPick && minPick.value <= WORST_RATING_MAX) {
     const sorted = [...minPick.items].sort((a, b) => (getDate(b) || "").localeCompare(getDate(a) || ""));
     out.push({
@@ -592,11 +625,11 @@ function buildCategoryRecords(habitEntries, trips, materialsMap, allHabitEntries
     pushGroup("books", items);
   }
 
-  // --- Gym (heaviest lift only) ---
+  // --- Gym ---
   const gymEntries = byCat.get("gym") || [];
   if (gymEntries.length > 0) {
     const items = [];
-    const maxWeight = pickExtreme(gymEntries, (e) => Number(e.details?.top_weight_kg), "max");
+    const maxWeight = pickExtreme(gymEntries, (e) => getGymEntryTopWeight(e).weight, "max");
     if (maxWeight) {
       items.push({
         key: "gym:heaviest",
@@ -607,9 +640,9 @@ function buildCategoryRecords(habitEntries, trips, materialsMap, allHabitEntries
           .sort((a, b) => b.entry_date.localeCompare(a.entry_date))
           .map((e) => {
             const d = e.details || {};
-            const title = Array.isArray(d.muscles) && d.muscles.length > 0
-              ? d.muscles.join(", ")
-              : "Gym workout";
+            const info = getGymEntryTopWeight(e);
+            const title = info.exerciseName
+              || (Array.isArray(d.muscles) && d.muscles.length > 0 ? d.muscles.join(", ") : "Gym workout");
             return {
               title,
               sub: d.duration_min ? formatDuration(d.duration_min) : "",
@@ -621,7 +654,7 @@ function buildCategoryRecords(habitEntries, trips, materialsMap, allHabitEntries
     pushGroup("gym", items);
   }
 
-  // --- Running (longest distance km with time alongside) ---
+  // --- Running ---
   const runEntries = byCat.get("running") || [];
   if (runEntries.length > 0) {
     const items = [];
@@ -644,11 +677,7 @@ function buildCategoryRecords(habitEntries, trips, materialsMap, allHabitEntries
           const dur = Number(d.duration_min) || 0;
           const dist = Number(d.distance_km) || 0;
           const pace = dur > 0 && dist > 0 ? formatPace(dur, dist) : "";
-          const title = sharedDur > 0
-            ? "Run"
-            : dur > 0
-              ? `${formatDuration(dur)} run`
-              : "Run";
+          const title = sharedDur > 0 ? "Run" : dur > 0 ? `${formatDuration(dur)} run` : "Run";
           return {
             title,
             sub: pace && pace !== "—" ? `Pace ${pace}` : "",
@@ -660,7 +689,7 @@ function buildCategoryRecords(habitEntries, trips, materialsMap, allHabitEntries
     pushGroup("running", items);
   }
 
-  // --- Hiking (longest distance km with time alongside) ---
+  // --- Hiking ---
   const hikeEntries = byCat.get("hiking") || [];
   if (hikeEntries.length > 0) {
     const items = [];
@@ -695,7 +724,47 @@ function buildCategoryRecords(habitEntries, trips, materialsMap, allHabitEntries
     pushGroup("hiking", items);
   }
 
-  // --- Projects (most time invested only) ---
+  // --- Other Sports ---
+  const otherEntries = byCat.get("other_sports") || [];
+  if (otherEntries.length > 0) {
+    const items = [];
+    const swims = otherEntries.filter((e) => getEffectiveSubcategory(e) === "swimming");
+    const longestSwim = pickExtreme(swims, (e) => Number(e.details?.distance_m), "max");
+    if (longestSwim) {
+      items.push({
+        key: "other_sports:longest_swim",
+        label: "Longest swim",
+        valueText: `${Math.round(longestSwim.value)} m`,
+        kind: "default",
+        items: longestSwim.items
+          .sort((a, b) => b.entry_date.localeCompare(a.entry_date))
+          .map((e) => ({
+            title: e.details?.stroke || "Swimming",
+            sub: e.details?.duration_min ? formatDuration(e.details.duration_min) : "",
+            date: e.entry_date,
+          })),
+      });
+    }
+    const longestOtherKm = pickExtreme(otherEntries, (e) => Number(e.details?.distance_km), "max");
+    if (longestOtherKm) {
+      items.push({
+        key: "other_sports:longest_km",
+        label: "Longest distance",
+        valueText: `${formatNumCompact(longestOtherKm.value)} km`,
+        kind: "default",
+        items: longestOtherKm.items
+          .sort((a, b) => b.entry_date.localeCompare(a.entry_date))
+          .map((e) => ({
+            title: e.details?.sport_name || getSubcategoryLabel("other_sports", getEffectiveSubcategory(e)),
+            sub: e.details?.duration_min ? formatDuration(e.details.duration_min) : "",
+            date: e.entry_date,
+          })),
+      });
+    }
+    pushGroup("other_sports", items);
+  }
+
+  // --- Projects ---
   const projEntries = byCat.get("projects") || [];
   if (projEntries.length > 0) {
     const items = [];
@@ -736,7 +805,7 @@ function buildCategoryRecords(habitEntries, trips, materialsMap, allHabitEntries
     pushGroup("projects", items);
   }
 
-  // --- Travel (longest trip, most expensive trip, best & worst museum) ---
+  // --- Travel ---
   const travelEntries = byCat.get("travel") || [];
   const museumEntries = travelEntries.filter((e) => e.subcategory === "museum");
   if (trips.length > 0 || museumEntries.length > 0) {
@@ -913,20 +982,19 @@ export function initStats({ state }) {
 
   const stState = {
     view: "analytics", // "analytics" | "achievements" | "title_list"
+    achTab: "records", // "records" | "bigger" | "reached"
     periodMode: "month", // "week" | "month" | "year" | "all"
     anchorDate: getTodayLocal(),
-    selectedCats: [], // [] means ALL habit categories (excluding achievement)
+    selectedCats: [],
     subcategory: "all",
-    travelView: "overview", // "overview" | "trips" | "museums"
+    travelView: "overview",
     envFilter: "all",
     projectFilter: "all",
     timelineMetric: "logs",
     ratingScope: "all",
-    // Achievements view filters
     achYearFilter: "all",
     achCatFilter: "all",
     expandedRecordKeys: new Set(),
-    // Dedicated title list view state (Film / Books / Museums)
     listCategory: "film",
     listUseAllTime: false,
     listSubcategory: "all",
@@ -2058,7 +2126,6 @@ export function initStats({ state }) {
               if (ld.duration_min) aBits.push(formatDuration(ld.duration_min));
             } else {
               if (ld.pages) aBits.push(`${ld.pages} pages`);
-              // Omit fixed film runtime inside Activity (already shown in header)
               const isFixedRuntimeFilm = cat === "film" && lg.subcategory !== "series";
               if (ld.duration_min && !isFixedRuntimeFilm) {
                 aBits.push(formatDuration(ld.duration_min));
@@ -2128,18 +2195,41 @@ export function initStats({ state }) {
 
     renderModeSwitch(root);
 
+    // 3 tabs inside Achievements: Records & Highlights | Bigger Achievements | Reached Goals
+    const subSeg = document.createElement("div");
+    subSeg.className = "segmented st-ach-seg";
+    for (const [tKey, tLabel] of [
+      ["records", "Records"],
+      ["bigger", "Bigger"],
+      ["reached", "Reached Goals"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "seg-btn seg-btn-sm" + (stState.achTab === tKey ? " active" : "");
+      b.textContent = tLabel;
+      b.addEventListener("click", () => {
+        stState.achTab = tKey;
+        render();
+      });
+      subSeg.appendChild(b);
+    }
+    root.appendChild(subSeg);
+
     const allEntries = state.entries || [];
     const allHabitEntries = allEntries.filter(
       (e) => normalizeCategoryKey(e.category) !== "achievement"
     );
     const allTrips = state.trips || [];
+    const allReached = getReachedGoals(state);
 
-    // Always show Period filter (All time + years present in data)
     const yearsSet = new Set();
     for (const e of allEntries) if (e.entry_date) yearsSet.add(e.entry_date.slice(0, 4));
     for (const t of allTrips) {
       if (t.start_date) yearsSet.add(t.start_date.slice(0, 4));
       if (t.end_date) yearsSet.add(t.end_date.slice(0, 4));
+    }
+    for (const rg of allReached) {
+      if (rg.reachedDate) yearsSet.add(rg.reachedDate.slice(0, 4));
     }
     const years = Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
     if (stState.achYearFilter !== "all" && !years.includes(stState.achYearFilter)) {
@@ -2170,254 +2260,330 @@ export function initStats({ state }) {
       ? { start: null, end: null }
       : { start: `${stState.achYearFilter}-01-01`, end: `${stState.achYearFilter}-12-31` };
 
-    const periodHabitEntries = allHabitEntries.filter((e) => inBounds(e.entry_date, bounds));
-    const periodTrips = allTrips.filter((t) => tripOverlapsBounds(t, bounds));
+    if (stState.achTab === "records") {
+      const periodHabitEntries = allHabitEntries.filter((e) => inBounds(e.entry_date, bounds));
+      const periodTrips = allTrips.filter((t) => tripOverlapsBounds(t, bounds));
 
-    // --- 1. Records & Highlights ---
-    const recordGroups = buildCategoryRecords(
-      periodHabitEntries,
-      periodTrips,
-      materialsMap,
-      allHabitEntries
-    );
-    if (stState.achCatFilter !== "all" && !recordGroups.some((g) => g.cat === stState.achCatFilter)) {
-      stState.achCatFilter = "all";
-    }
-
-    const recSec = document.createElement("div");
-    recSec.className = "section-block";
-    recSec.appendChild(buildSectionLabel(
-      stState.achYearFilter === "all"
-        ? "Records & Highlights"
-        : `Records & Highlights · ${stState.achYearFilter}`
-    ));
-
-    if (recordGroups.length > 1) {
-      const catRow = document.createElement("div");
-      catRow.className = "wrap-chips st-ach-year-row";
-      const allCatBtn = document.createElement("button");
-      allCatBtn.type = "button";
-      allCatBtn.className = "chip chip-sm" + (stState.achCatFilter === "all" ? " active" : "");
-      allCatBtn.textContent = "All";
-      allCatBtn.addEventListener("click", () => {
+      const recordGroups = buildCategoryRecords(
+        periodHabitEntries,
+        periodTrips,
+        materialsMap,
+        allHabitEntries
+      );
+      if (stState.achCatFilter !== "all" && !recordGroups.some((g) => g.cat === stState.achCatFilter)) {
         stState.achCatFilter = "all";
-        render();
-      });
-      catRow.appendChild(allCatBtn);
+      }
 
-      for (const g of recordGroups) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "chip chip-sm" + (stState.achCatFilter === g.cat ? " active" : "");
-        const dot = document.createElement("span");
-        dot.className = "chip-dot";
-        dot.style.backgroundColor = g.color;
-        const txt = document.createElement("span");
-        txt.textContent = g.label;
-        b.appendChild(dot);
-        b.appendChild(txt);
-        b.addEventListener("click", () => {
-          stState.achCatFilter = g.cat;
+      const recSec = document.createElement("div");
+      recSec.className = "section-block";
+      recSec.appendChild(buildSectionLabel(
+        stState.achYearFilter === "all"
+          ? "Records & Highlights"
+          : `Records & Highlights · ${stState.achYearFilter}`
+      ));
+
+      if (recordGroups.length > 1) {
+        const catRow = document.createElement("div");
+        catRow.className = "wrap-chips st-ach-year-row";
+        const allCatBtn = document.createElement("button");
+        allCatBtn.type = "button";
+        allCatBtn.className = "chip chip-sm" + (stState.achCatFilter === "all" ? " active" : "");
+        allCatBtn.textContent = "All";
+        allCatBtn.addEventListener("click", () => {
+          stState.achCatFilter = "all";
           render();
         });
-        catRow.appendChild(b);
+        catRow.appendChild(allCatBtn);
+
+        for (const g of recordGroups) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "chip chip-sm" + (stState.achCatFilter === g.cat ? " active" : "");
+          const dot = document.createElement("span");
+          dot.className = "chip-dot";
+          dot.style.backgroundColor = g.color;
+          const txt = document.createElement("span");
+          txt.textContent = g.label;
+          b.appendChild(dot);
+          b.appendChild(txt);
+          b.addEventListener("click", () => {
+            stState.achCatFilter = g.cat;
+            render();
+          });
+          catRow.appendChild(b);
+        }
+        recSec.appendChild(catRow);
       }
-      recSec.appendChild(catRow);
+
+      const visibleGroups = stState.achCatFilter === "all"
+        ? recordGroups
+        : recordGroups.filter((g) => g.cat === stState.achCatFilter);
+
+      if (visibleGroups.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "surface-card st-empty-card";
+        empty.textContent = "No records for this period yet. Keep logging activities to fill this out.";
+        recSec.appendChild(empty);
+      } else {
+        for (const g of visibleGroups) {
+          const gWrap = document.createElement("div");
+          gWrap.className = "st-rec-group";
+
+          const gHead = document.createElement("div");
+          gHead.className = "st-rec-group-head";
+          const gDot = document.createElement("span");
+          gDot.className = "chip-dot";
+          gDot.style.backgroundColor = g.color;
+          const gTitle = document.createElement("span");
+          gTitle.className = "st-rec-group-title";
+          gTitle.textContent = g.label;
+          gHead.appendChild(gDot);
+          gHead.appendChild(gTitle);
+          gWrap.appendChild(gHead);
+
+          const card = document.createElement("div");
+          card.className = "diary-group";
+
+          for (const rec of g.items) {
+            const itemEl = document.createElement("div");
+            itemEl.className = "st-rec-item";
+
+            const row = document.createElement("div");
+            row.className = "st-rec-row";
+
+            const left = document.createElement("div");
+            left.className = "diary-left";
+            const bar = document.createElement("div");
+            bar.className = "diary-accent-bar";
+            bar.style.backgroundColor = rec.kind === "worst" ? "var(--danger)" : g.color;
+            const content = document.createElement("div");
+            content.className = "diary-content";
+
+            const kicker = document.createElement("div");
+            kicker.className = "st-rec-kicker" + (rec.kind === "worst" ? " worst" : "");
+            kicker.textContent = rec.label;
+            content.appendChild(kicker);
+
+            const primary = rec.items[0];
+            const title = document.createElement("div");
+            title.className = "diary-title";
+            title.textContent = primary.title;
+            content.appendChild(title);
+
+            const metaBits = [primary.sub, primary.date ? formatNiceDate(primary.date) : ""].filter(Boolean);
+            if (metaBits.length > 0) {
+              const meta = document.createElement("div");
+              meta.className = "diary-meta";
+              meta.textContent = metaBits.join(" · ");
+              content.appendChild(meta);
+            }
+
+            left.appendChild(bar);
+            left.appendChild(content);
+            row.appendChild(left);
+
+            const right = document.createElement("div");
+            right.className = "st-rec-right";
+            const badge = document.createElement("span");
+            badge.className = "st-rec-badge" + (rec.kind === "rating" ? " rating" : rec.kind === "worst" ? " worst" : "");
+            badge.textContent = rec.valueText;
+            right.appendChild(badge);
+
+            const extraCount = rec.items.length - 1;
+            if (extraCount > 0) {
+              const isOpen = stState.expandedRecordKeys.has(rec.key);
+              const moreBtn = document.createElement("button");
+              moreBtn.type = "button";
+              moreBtn.className = "st-activity-btn" + (isOpen ? " open" : "");
+              moreBtn.textContent = isOpen ? "Hide" : `+${extraCount} more`;
+              moreBtn.addEventListener("click", () => {
+                if (stState.expandedRecordKeys.has(rec.key)) {
+                  stState.expandedRecordKeys.delete(rec.key);
+                } else {
+                  stState.expandedRecordKeys.add(rec.key);
+                }
+                render();
+              });
+              right.appendChild(moreBtn);
+            }
+
+            row.appendChild(right);
+            itemEl.appendChild(row);
+
+            if (extraCount > 0 && stState.expandedRecordKeys.has(rec.key)) {
+              const tiesBox = document.createElement("div");
+              tiesBox.className = "st-rec-ties-list";
+              for (const tiedIt of rec.items.slice(1)) {
+                const tRow = document.createElement("div");
+                tRow.className = "st-rec-tie-row";
+                const tTitle = document.createElement("span");
+                tTitle.className = "st-rec-tie-title";
+                tTitle.textContent = tiedIt.sub ? `${tiedIt.title} · ${tiedIt.sub}` : tiedIt.title;
+                const tDate = document.createElement("span");
+                tDate.className = "st-rec-tie-date";
+                tDate.textContent = tiedIt.date ? formatNiceDate(tiedIt.date) : "";
+                tRow.appendChild(tTitle);
+                tRow.appendChild(tDate);
+                tiesBox.appendChild(tRow);
+              }
+              itemEl.appendChild(tiesBox);
+            }
+
+            card.appendChild(itemEl);
+          }
+
+          gWrap.appendChild(card);
+          recSec.appendChild(gWrap);
+        }
+      }
+      root.appendChild(recSec);
+      return;
     }
 
-    const visibleGroups = stState.achCatFilter === "all"
-      ? recordGroups
-      : recordGroups.filter((g) => g.cat === stState.achCatFilter);
+    if (stState.achTab === "bigger") {
+      const visibleAch = allEntries
+        .filter((e) => normalizeCategoryKey(e.category) === "achievement" && inBounds(e.entry_date, bounds))
+        .sort((a, b) => b.entry_date.localeCompare(a.entry_date));
 
-    if (visibleGroups.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "surface-card st-empty-card";
-      empty.textContent = "No records for this period yet. Keep logging activities to fill this out.";
-      recSec.appendChild(empty);
-    } else {
-      for (const g of visibleGroups) {
-        const gWrap = document.createElement("div");
-        gWrap.className = "st-rec-group";
+      const achSec = document.createElement("div");
+      achSec.className = "section-block";
 
-        const gHead = document.createElement("div");
-        gHead.className = "st-rec-group-head";
-        const gDot = document.createElement("span");
-        gDot.className = "chip-dot";
-        gDot.style.backgroundColor = g.color;
-        const gTitle = document.createElement("span");
-        gTitle.className = "st-rec-group-title";
-        gTitle.textContent = g.label;
-        gHead.appendChild(gDot);
-        gHead.appendChild(gTitle);
-        gWrap.appendChild(gHead);
+      const head = document.createElement("div");
+      head.className = "st-section-head";
+      head.appendChild(buildSectionLabel(`Bigger Achievements (${visibleAch.length})`));
+      const note = document.createElement("span");
+      note.className = "st-ach-note";
+      note.textContent = "Separate from habit stats";
+      head.appendChild(note);
+      achSec.appendChild(head);
 
-        const card = document.createElement("div");
-        card.className = "diary-group";
-
-        for (const rec of g.items) {
-          const itemEl = document.createElement("div");
-          itemEl.className = "st-rec-item";
-
+      if (visibleAch.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "surface-card st-empty-card";
+        empty.textContent = stState.achYearFilter === "all"
+          ? "No Bigger Achievements logged yet. Use + → Bigger Achievements."
+          : `No Bigger Achievements in ${stState.achYearFilter}.`;
+        achSec.appendChild(empty);
+      } else {
+        const group = document.createElement("div");
+        group.className = "diary-group";
+        for (const e of visibleAch) {
+          const d = e.details || {};
           const row = document.createElement("div");
-          row.className = "st-rec-row";
-
+          row.className = "diary-row achievement-row";
           const left = document.createElement("div");
           left.className = "diary-left";
           const bar = document.createElement("div");
           bar.className = "diary-accent-bar";
-          bar.style.backgroundColor = rec.kind === "worst" ? "var(--danger)" : g.color;
+          bar.style.backgroundColor = CATEGORIES.achievement.color;
           const content = document.createElement("div");
           content.className = "diary-content";
 
           const kicker = document.createElement("div");
-          kicker.className = "st-rec-kicker" + (rec.kind === "worst" ? " worst" : "");
-          kicker.textContent = rec.label;
-          content.appendChild(kicker);
-
-          const primary = rec.items[0];
+          kicker.className = "diary-achievement-kicker";
+          kicker.textContent = formatNiceDate(e.entry_date);
           const title = document.createElement("div");
           title.className = "diary-title";
-          title.textContent = primary.title;
+          title.textContent = d.title || "Achievement";
+          content.appendChild(kicker);
           content.appendChild(title);
 
-          const metaBits = [primary.sub, primary.date ? formatNiceDate(primary.date) : ""].filter(Boolean);
+          const metaBits = [d.location, d.tag].filter(Boolean);
           if (metaBits.length > 0) {
             const meta = document.createElement("div");
             meta.className = "diary-meta";
             meta.textContent = metaBits.join(" · ");
             content.appendChild(meta);
           }
-
+          if (e.note && e.note.trim()) {
+            const n = document.createElement("div");
+            n.className = "diary-note";
+            n.textContent = e.note;
+            content.appendChild(n);
+          }
           left.appendChild(bar);
           left.appendChild(content);
           row.appendChild(left);
-
-          const right = document.createElement("div");
-          right.className = "st-rec-right";
-          const badge = document.createElement("span");
-          badge.className = "st-rec-badge" + (rec.kind === "rating" ? " rating" : rec.kind === "worst" ? " worst" : "");
-          badge.textContent = rec.valueText;
-          right.appendChild(badge);
-
-          const extraCount = rec.items.length - 1;
-          if (extraCount > 0) {
-            const isOpen = stState.expandedRecordKeys.has(rec.key);
-            const moreBtn = document.createElement("button");
-            moreBtn.type = "button";
-            moreBtn.className = "st-activity-btn" + (isOpen ? " open" : "");
-            moreBtn.textContent = isOpen ? "Hide" : `+${extraCount} more`;
-            moreBtn.addEventListener("click", () => {
-              if (stState.expandedRecordKeys.has(rec.key)) {
-                stState.expandedRecordKeys.delete(rec.key);
-              } else {
-                stState.expandedRecordKeys.add(rec.key);
-              }
-              render();
-            });
-            right.appendChild(moreBtn);
-          }
-
-          row.appendChild(right);
-          itemEl.appendChild(row);
-
-          if (extraCount > 0 && stState.expandedRecordKeys.has(rec.key)) {
-            const tiesBox = document.createElement("div");
-            tiesBox.className = "st-rec-ties-list";
-            for (const tiedIt of rec.items.slice(1)) {
-              const tRow = document.createElement("div");
-              tRow.className = "st-rec-tie-row";
-              const tTitle = document.createElement("span");
-              tTitle.className = "st-rec-tie-title";
-              tTitle.textContent = tiedIt.sub ? `${tiedIt.title} · ${tiedIt.sub}` : tiedIt.title;
-              const tDate = document.createElement("span");
-              tDate.className = "st-rec-tie-date";
-              tDate.textContent = tiedIt.date ? formatNiceDate(tiedIt.date) : "";
-              tRow.appendChild(tTitle);
-              tRow.appendChild(tDate);
-              tiesBox.appendChild(tRow);
-            }
-            itemEl.appendChild(tiesBox);
-          }
-
-          card.appendChild(itemEl);
+          group.appendChild(row);
         }
-
-        gWrap.appendChild(card);
-        recSec.appendChild(gWrap);
+        achSec.appendChild(group);
       }
+      root.appendChild(achSec);
+      return;
     }
-    root.appendChild(recSec);
 
-    // --- 2. Bigger Achievements (life highlights logged via + -> Bigger Achievements) ---
-    const visibleAch = allEntries
-      .filter((e) => normalizeCategoryKey(e.category) === "achievement" && inBounds(e.entry_date, bounds))
-      .sort((a, b) => b.entry_date.localeCompare(a.entry_date));
+    // Reached Goals tab
+    const visibleReached = allReached.filter((rg) => inBounds(rg.reachedDate, bounds));
+    const rgSec = document.createElement("div");
+    rgSec.className = "section-block";
+    rgSec.appendChild(buildSectionLabel(`Reached Goals (${visibleReached.length})`));
 
-    const achSec = document.createElement("div");
-    achSec.className = "section-block";
-
-    const head = document.createElement("div");
-    head.className = "st-section-head";
-    head.appendChild(buildSectionLabel(`Bigger Achievements (${visibleAch.length})`));
-    const note = document.createElement("span");
-    note.className = "st-ach-note";
-    note.textContent = "Separate from habit stats";
-    head.appendChild(note);
-    achSec.appendChild(head);
-
-    if (visibleAch.length === 0) {
+    if (visibleReached.length === 0) {
       const empty = document.createElement("div");
       empty.className = "surface-card st-empty-card";
       empty.textContent = stState.achYearFilter === "all"
-        ? "No Bigger Achievements logged yet. Use + → Bigger Achievements."
-        : `No Bigger Achievements in ${stState.achYearFilter}.`;
-      achSec.appendChild(empty);
+        ? "No reached goals yet. Completed personal goals, checklists and one-off milestones will appear here."
+        : `No goals reached in ${stState.achYearFilter}.`;
+      rgSec.appendChild(empty);
     } else {
       const group = document.createElement("div");
       group.className = "diary-group";
-      for (const e of visibleAch) {
-        const d = e.details || {};
+      for (const rg of visibleReached) {
         const row = document.createElement("div");
-        row.className = "diary-row achievement-row";
+        row.className = "diary-row";
         const left = document.createElement("div");
         left.className = "diary-left";
         const bar = document.createElement("div");
         bar.className = "diary-accent-bar";
-        bar.style.backgroundColor = CATEGORIES.achievement.color;
+        bar.style.backgroundColor = rg.color;
         const content = document.createElement("div");
         content.className = "diary-content";
 
         const kicker = document.createElement("div");
-        kicker.className = "diary-achievement-kicker";
-        kicker.textContent = formatNiceDate(e.entry_date);
+        kicker.className = "diary-date-tag";
+        kicker.style.color = "var(--success)";
+        kicker.textContent = `Reached ${formatNiceDate(rg.reachedDate)}`;
+        content.appendChild(kicker);
+
         const title = document.createElement("div");
         title.className = "diary-title";
-        title.textContent = d.title || "Achievement";
-        content.appendChild(kicker);
+        title.textContent = rg.title;
         content.appendChild(title);
 
-        const metaBits = [d.location, d.tag].filter(Boolean);
+        const metaBits = [];
+        if (rg.detailText) metaBits.push(rg.detailText);
+        if (rg.startsOn) metaBits.push(`Started ${formatNiceDate(rg.startsOn)}`);
         if (metaBits.length > 0) {
           const meta = document.createElement("div");
           meta.className = "diary-meta";
           meta.textContent = metaBits.join(" · ");
           content.appendChild(meta);
         }
-        if (e.note && e.note.trim()) {
-          const n = document.createElement("div");
-          n.className = "diary-note";
-          n.textContent = e.note;
-          content.appendChild(n);
-        }
+
         left.appendChild(bar);
         left.appendChild(content);
+
+        const right = document.createElement("div");
+        right.className = "st-rec-right";
+        const bdg = document.createElement("span");
+        bdg.className = "quota-badge passed";
+        bdg.textContent = rg.badgeText;
+        right.appendChild(bdg);
+        if (rg.durationText) {
+          const durEl = document.createElement("span");
+          durEl.className = "st-rec-tie-date";
+          durEl.textContent = rg.durationText;
+          right.appendChild(durEl);
+        }
+
         row.appendChild(left);
+        row.appendChild(right);
         group.appendChild(row);
       }
-      achSec.appendChild(group);
+      rgSec.appendChild(group);
     }
 
-    root.appendChild(achSec);
+    root.appendChild(rgSec);
   }
 
   function render() {
@@ -2634,7 +2800,7 @@ export function initStats({ state }) {
     let filteredEntries = periodEntriesAllCats.filter((e) => activeCatSet.has(normalizeCategoryKey(e.category)));
     const filteredTrips = includeTravel ? periodTripsAll : [];
 
-    if (singleCat === "books" || singleCat === "film") {
+    if (singleCat === "books" || singleCat === "film" || singleCat === "other_sports") {
       const subKeys = Object.keys(CATEGORIES[singleCat].subcategories);
       const subRow = document.createElement("div");
       subRow.className = "wrap-chips st-sub-row";
@@ -2642,7 +2808,9 @@ export function initStats({ state }) {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "chip chip-sm" + (stState.subcategory === sk ? " active" : "");
-        b.textContent = sk === "all" ? "All types" : getSubcategoryLabel(singleCat, sk);
+        b.textContent = sk === "all"
+          ? (singleCat === "other_sports" ? "All sports" : "All types")
+          : getSubcategoryLabel(singleCat, sk);
         b.addEventListener("click", () => {
           stState.subcategory = sk;
           render();
@@ -2652,7 +2820,7 @@ export function initStats({ state }) {
       root.appendChild(subRow);
 
       if (stState.subcategory !== "all") {
-        filteredEntries = filteredEntries.filter((e) => e.subcategory === stState.subcategory);
+        filteredEntries = filteredEntries.filter((e) => getEffectiveSubcategory(e) === stState.subcategory);
       }
     } else if (singleCat === "projects") {
       const envsSet = new Set();
@@ -2743,11 +2911,11 @@ export function initStats({ state }) {
 
     if (singleCat === "gym") {
       const weights = filteredEntries
-        .map((e) => Number(e.details?.top_weight_kg))
-        .filter((w) => !Number.isNaN(w) && w > 0);
+        .map((e) => getGymEntryTopWeight(e).weight)
+        .filter((w) => w > 0);
       kpiGrid.appendChild(buildStatTile(String(filteredEntries.length), "Sessions"));
       kpiGrid.appendChild(buildStatTile(formatDuration(totalMin) || "0 min", "Total time"));
-      kpiGrid.appendChild(buildStatTile(weights.length > 0 ? `${Math.max(...weights)} kg` : "—", "Top weight"));
+      kpiGrid.appendChild(buildStatTile(weights.length > 0 ? `${formatNumCompact(Math.max(...weights))} kg` : "—", "Top weight"));
       kpiGrid.appendChild(buildStatTile(rOverall.mean !== null ? `★ ${rOverall.mean.toFixed(1)}` : "—", "Avg rating"));
     } else if (singleCat === "running") {
       const totalKm = filteredEntries.reduce((s, e) => s + (Number(e.details?.distance_km) || 0), 0);
@@ -2770,14 +2938,47 @@ export function initStats({ state }) {
       kpiGrid.appendChild(buildStatTile(String(summits.size), "Summits"));
       kpiGrid.appendChild(buildStatTile(totalKm > 0 ? `${totalKm.toFixed(1)} km` : "—", "Distance"));
       kpiGrid.appendChild(buildStatTile(String(hCountries.size), hCountries.size === 1 ? "Country" : "Countries"));
-    } else if (singleCat === "yoga") {
-      const types = new Set(
-        filteredEntries.map((e) => (e.details?.yoga_type || "").trim().toLowerCase()).filter(Boolean)
-      );
-      kpiGrid.appendChild(buildStatTile(String(filteredEntries.length), "Sessions"));
-      kpiGrid.appendChild(buildStatTile(formatDuration(totalMin) || "0 min", "Total time"));
-      kpiGrid.appendChild(buildStatTile(String(types.size), "Unique types"));
-      kpiGrid.appendChild(buildStatTile(rOverall.mean !== null ? `★ ${rOverall.mean.toFixed(1)}` : "—", "Avg rating"));
+    } else if (singleCat === "other_sports") {
+      if (stState.subcategory === "swimming") {
+        const totalM = filteredEntries.reduce((s, e) => s + (Number(e.details?.distance_m) || 0), 0);
+        const totalLaps = filteredEntries.reduce((s, e) => s + (Number(e.details?.laps) || 0), 0);
+        kpiGrid.appendChild(buildStatTile(String(filteredEntries.length), "Sessions"));
+        kpiGrid.appendChild(buildStatTile(totalM > 0 ? `${Math.round(totalM)} m` : "—", "Distance"));
+        kpiGrid.appendChild(buildStatTile(totalLaps > 0 ? String(Math.round(totalLaps)) : "—", "Laps"));
+        kpiGrid.appendChild(buildStatTile(formatDuration(totalMin) || "0 min", "Total time"));
+      } else if (stState.subcategory === "climbing") {
+        const totalRoutes = filteredEntries.reduce((s, e) => s + (Number(e.details?.routes_count) || 0), 0);
+        kpiGrid.appendChild(buildStatTile(String(filteredEntries.length), "Sessions"));
+        kpiGrid.appendChild(buildStatTile(totalRoutes > 0 ? String(Math.round(totalRoutes)) : "—", "Routes"));
+        kpiGrid.appendChild(buildStatTile(formatDuration(totalMin) || "0 min", "Total time"));
+        kpiGrid.appendChild(buildStatTile(rOverall.mean !== null ? `★ ${rOverall.mean.toFixed(1)}` : "—", "Avg rating"));
+      } else if (stState.subcategory === "rollerblading" || stState.subcategory === "other") {
+        const totalKm = filteredEntries.reduce((s, e) => s + (Number(e.details?.distance_km) || 0), 0);
+        kpiGrid.appendChild(buildStatTile(String(filteredEntries.length), "Sessions"));
+        kpiGrid.appendChild(buildStatTile(totalKm > 0 ? `${totalKm.toFixed(1)} km` : "—", "Distance"));
+        kpiGrid.appendChild(buildStatTile(formatDuration(totalMin) || "0 min", "Total time"));
+        kpiGrid.appendChild(buildStatTile(rOverall.mean !== null ? `★ ${rOverall.mean.toFixed(1)}` : "—", "Avg rating"));
+      } else if (stState.subcategory === "yoga") {
+        const types = new Set(
+          filteredEntries.map((e) => (e.details?.yoga_type || "").trim().toLowerCase()).filter(Boolean)
+        );
+        kpiGrid.appendChild(buildStatTile(String(filteredEntries.length), "Sessions"));
+        kpiGrid.appendChild(buildStatTile(formatDuration(totalMin) || "0 min", "Total time"));
+        kpiGrid.appendChild(buildStatTile(String(types.size), "Unique types"));
+        kpiGrid.appendChild(buildStatTile(rOverall.mean !== null ? `★ ${rOverall.mean.toFixed(1)}` : "—", "Avg rating"));
+      } else {
+        const uniqueSports = new Set(
+          filteredEntries.map((e) => {
+            const sub = getEffectiveSubcategory(e);
+            if (sub === "other" && e.details?.sport_name) return `other:${e.details.sport_name.trim().toLowerCase()}`;
+            return sub || "other";
+          })
+        );
+        kpiGrid.appendChild(buildStatTile(String(filteredEntries.length), "Sessions"));
+        kpiGrid.appendChild(buildStatTile(formatDuration(totalMin) || "0 min", "Total time"));
+        kpiGrid.appendChild(buildStatTile(String(uniqueSports.size), uniqueSports.size === 1 ? "Sport" : "Sports"));
+        kpiGrid.appendChild(buildStatTile(rOverall.mean !== null ? `★ ${rOverall.mean.toFixed(1)}` : "—", "Avg rating"));
+      }
     } else if (singleCat === "language") {
       const langs = new Set(
         filteredEntries.map((e) => (e.details?.language_name || "").trim().toLowerCase()).filter(Boolean)
@@ -2850,7 +3051,13 @@ export function initStats({ state }) {
     } else {
       availableMetrics.push({ key: "minutes", label: "Minutes", isInt: true });
       if (singleCat === "books") availableMetrics.push({ key: "pages", label: "Pages", isInt: true });
-      if (singleCat === "running" || singleCat === "hiking") availableMetrics.push({ key: "km", label: "km", isInt: false });
+      if (
+        singleCat === "running"
+        || singleCat === "hiking"
+        || (singleCat === "other_sports" && (stState.subcategory === "rollerblading" || stState.subcategory === "other"))
+      ) {
+        availableMetrics.push({ key: "km", label: "km", isInt: false });
+      }
     }
 
     if (!availableMetrics.some((m) => m.key === stState.timelineMetric)) {
@@ -2948,27 +3155,76 @@ export function initStats({ state }) {
         s.appendChild(buildBreakdownCard(rows, rows[0].metric, CATEGORIES.gym.color, (r) => `${r.metric}×`));
         root.appendChild(s);
       }
-    } else if (singleCat === "yoga") {
-      const yMap = new Map();
-      for (const e of filteredEntries) {
-        const raw = (e.details?.yoga_type || "").trim() || "Unspecified";
-        const k = raw.toLowerCase();
-        if (!yMap.has(k)) yMap.set(k, { label: raw, metric: 0, min: 0 });
-        yMap.get(k).metric += 1;
-        yMap.get(k).min += Number(e.details?.duration_min) || 0;
-      }
-      if (yMap.size > 0) {
-        const rows = Array.from(yMap.values()).sort((a, b) => b.metric - a.metric || b.min - a.min);
-        const s = document.createElement("div");
-        s.className = "section-block";
-        s.appendChild(buildSectionLabel("Yoga types"));
-        s.appendChild(buildBreakdownCard(
-          rows,
-          rows[0].metric,
-          CATEGORIES.yoga.color,
-          (r) => `${r.metric}×${r.min > 0 ? ` · ${formatDuration(r.min)}` : ""}`
-        ));
-        root.appendChild(s);
+    } else if (singleCat === "other_sports") {
+      if (stState.subcategory === "all") {
+        const spMap = new Map();
+        for (const e of filteredEntries) {
+          const sub = getEffectiveSubcategory(e) || "other";
+          const label = sub === "other" && e.details?.sport_name
+            ? e.details.sport_name.trim()
+            : getSubcategoryLabel("other_sports", sub);
+          const k = label.toLowerCase();
+          if (!spMap.has(k)) spMap.set(k, { label, metric: 0, min: 0 });
+          spMap.get(k).metric += 1;
+          spMap.get(k).min += Number(e.details?.duration_min) || 0;
+        }
+        if (spMap.size > 0) {
+          const rows = Array.from(spMap.values()).sort((a, b) => b.metric - a.metric || b.min - a.min);
+          const s = document.createElement("div");
+          s.className = "section-block";
+          s.appendChild(buildSectionLabel("Sports breakdown"));
+          s.appendChild(buildBreakdownCard(
+            rows,
+            rows[0].metric,
+            CATEGORIES.other_sports.color,
+            (r) => `${r.metric}×${r.min > 0 ? ` · ${formatDuration(r.min)}` : ""}`
+          ));
+          root.appendChild(s);
+        }
+      } else if (stState.subcategory === "yoga") {
+        const yMap = new Map();
+        for (const e of filteredEntries) {
+          const raw = (e.details?.yoga_type || "").trim() || "Unspecified";
+          const k = raw.toLowerCase();
+          if (!yMap.has(k)) yMap.set(k, { label: raw, metric: 0, min: 0 });
+          yMap.get(k).metric += 1;
+          yMap.get(k).min += Number(e.details?.duration_min) || 0;
+        }
+        if (yMap.size > 0) {
+          const rows = Array.from(yMap.values()).sort((a, b) => b.metric - a.metric || b.min - a.min);
+          const s = document.createElement("div");
+          s.className = "section-block";
+          s.appendChild(buildSectionLabel("Yoga types"));
+          s.appendChild(buildBreakdownCard(
+            rows,
+            rows[0].metric,
+            CATEGORIES.other_sports.color,
+            (r) => `${r.metric}×${r.min > 0 ? ` · ${formatDuration(r.min)}` : ""}`
+          ));
+          root.appendChild(s);
+        }
+      } else if (stState.subcategory === "climbing") {
+        const clMap = new Map();
+        for (const e of filteredEntries) {
+          const raw = (e.details?.climb_style || "").trim() || "Unspecified";
+          const k = raw.toLowerCase();
+          if (!clMap.has(k)) clMap.set(k, { label: raw, metric: 0, min: 0 });
+          clMap.get(k).metric += 1;
+          clMap.get(k).min += Number(e.details?.duration_min) || 0;
+        }
+        if (clMap.size > 0) {
+          const rows = Array.from(clMap.values()).sort((a, b) => b.metric - a.metric);
+          const s = document.createElement("div");
+          s.className = "section-block";
+          s.appendChild(buildSectionLabel("Climbing styles"));
+          s.appendChild(buildBreakdownCard(
+            rows,
+            rows[0].metric,
+            CATEGORIES.other_sports.color,
+            (r) => `${r.metric}×${r.min > 0 ? ` · ${formatDuration(r.min)}` : ""}`
+          ));
+          root.appendChild(s);
+        }
       }
     } else if (singleCat === "language") {
       const lMap = new Map();
@@ -3069,7 +3325,7 @@ export function initStats({ state }) {
     }
 
     if (singleCat) {
-      const rTitle = (singleCat === "books" || singleCat === "film") && stState.subcategory !== "all"
+      const rTitle = (singleCat === "books" || singleCat === "film" || singleCat === "other_sports") && stState.subcategory !== "all"
         ? getSubcategoryLabel(singleCat, stState.subcategory)
         : CATEGORIES[singleCat].label;
       renderRatingsSection(root, {
@@ -3095,14 +3351,14 @@ export function initStats({ state }) {
           });
           if (CATEGORIES[ck].subcategories && Object.keys(CATEGORIES[ck].subcategories).length > 1) {
             for (const sk of Object.keys(CATEGORIES[ck].subcategories)) {
-              const subRated = catRated.filter((e) => e.subcategory === sk);
+              const subRated = catRated.filter((e) => getEffectiveSubcategory(e) === sk);
               if (subRated.length > 0) {
                 scopeOptions.push({
                   key: `sub:${ck}:${sk}`,
                   label: getSubcategoryLabel(ck, sk),
                   color: CATEGORIES[ck].color,
                   isBooks: ck === "books",
-                  filter: (e) => normalizeCategoryKey(e.category) === ck && e.subcategory === sk,
+                  filter: (e) => normalizeCategoryKey(e.category) === ck && getEffectiveSubcategory(e) === sk,
                 });
               }
             }

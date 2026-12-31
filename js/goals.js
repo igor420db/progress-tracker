@@ -1,6 +1,8 @@
 import {
   CATEGORIES,
+  GYM_EXERCISES,
   normalizeCategoryKey,
+  getEffectiveSubcategory,
   getCategoryConfig,
   getSubcategoryLabel,
 } from "./config.js";
@@ -25,10 +27,85 @@ const METRIC_META = {
   minutes: { label: "Minutes", unit: "min", isFloat: false, defaultTarget: 120 },
   pages: { label: "Pages read", unit: "pages", isFloat: false, defaultTarget: 100 },
   distance_km: { label: "Distance (km)", unit: "km", isFloat: true, defaultTarget: 10 },
-  completed_materials: { label: "Completed titles", unit: "titles", isFloat: false, defaultTarget: 2 },
+  completed_materials: { label: "Completed titles", unit: "titles", isFloat: false, defaultTarget: 20 },
   max_weight_kg: { label: "Max weight (kg)", unit: "kg", isFloat: true, defaultTarget: 100 },
   checklist: { label: "Checklist (done / not done)", unit: "", isFloat: false, defaultTarget: 1 },
 };
+
+const CATEGORY_ALLOWED_METRICS = {
+  gym: ["sessions", "minutes", "max_weight_kg", "checklist"],
+  running: ["distance_km", "sessions", "minutes", "checklist"],
+  hiking: ["sessions", "distance_km", "minutes", "checklist"],
+  other_sports: ["sessions", "minutes", "distance_km", "checklist"],
+  language: ["minutes", "sessions", "checklist"],
+  books: ["completed_materials", "pages", "minutes", "sessions", "checklist"],
+  film: ["completed_materials", "sessions", "minutes", "checklist"],
+  projects: ["sessions", "minutes", "completed_materials", "checklist"],
+  travel: ["sessions", "completed_materials", "minutes", "checklist"],
+  achievement: ["sessions", "checklist"],
+};
+
+export function parseManualConfig(q) {
+  if (!q?.match_text || typeof q.match_text !== "string") return null;
+  if (!q.match_text.startsWith("{")) return null;
+  try {
+    const obj = JSON.parse(q.match_text);
+    if (obj && obj.__manual === true) {
+      return {
+        __manual: true,
+        unit: String(obj.unit || ""),
+        start: Number(obj.start) || 0,
+        logs: Array.isArray(obj.logs) ? obj.logs : [],
+      };
+    }
+  } catch (_) {}
+  return null;
+}
+
+function serializeManualConfig({ unit, start, logs }) {
+  return JSON.stringify({
+    __manual: true,
+    unit: String(unit || "").trim(),
+    start: Number(start) || 0,
+    logs: Array.isArray(logs) ? logs : [],
+  });
+}
+
+function getAllowedMetricsForCategories(catSet, cadence) {
+  const cats = Array.isArray(catSet) ? catSet : Array.from(catSet || []);
+  let keys;
+  if (cats.length === 0) {
+    keys = Object.keys(METRIC_META);
+  } else {
+    const ordered = [];
+    const seen = new Set();
+    for (const c of cats) {
+      const allowed = CATEGORY_ALLOWED_METRICS[normalizeCategoryKey(c)] || ["sessions", "minutes", "checklist"];
+      for (const mk of allowed) {
+        if (!seen.has(mk)) {
+          seen.add(mk);
+          ordered.push(mk);
+        }
+      }
+    }
+    keys = ordered;
+  }
+  if (cadence !== "once") {
+    keys = keys.filter((k) => k !== "checklist");
+  }
+  return keys.length > 0 ? keys : ["sessions"];
+}
+
+function getMetricLabelForScope(metric, categories) {
+  const kind = getScopeKind(categories);
+  if (metric === "completed_materials") {
+    if (kind === "books") return "Books finished";
+    if (kind === "film") return "Films / series watched";
+    if (kind === "projects") return "Projects completed";
+  }
+  if (metric === "sessions" && kind === "film") return "Watches";
+  return METRIC_META[metric]?.label || metric;
+}
 
 function getScopeKind(cats) {
   const list = Array.isArray(cats) ? cats : Array.from(cats || []);
@@ -60,7 +137,7 @@ function shiftDateKeyDays(dateKey, days) {
 function getNextMondayKey(dateKey) {
   const [y, m, d] = dateKey.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
-  const dayNum = dt.getUTCDay() || 7; // Mon=1..Sun=7
+  const dayNum = dt.getUTCDay() || 7;
   const add = dayNum === 1 ? 0 : 8 - dayNum;
   dt.setUTCDate(dt.getUTCDate() + add);
   return dt.toISOString().slice(0, 10);
@@ -93,6 +170,24 @@ function formatNiceDate(dateKey) {
     day: "numeric",
     year: "numeric",
   });
+}
+
+export function formatGoalDuration(startKey, endKey) {
+  if (!startKey || !endKey) return "";
+  const [y1, m1, d1] = startKey.split("-").map(Number);
+  const [y2, m2, d2] = endKey.split("-").map(Number);
+  const days = Math.max(0, Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000));
+  if (days === 0) return "Same day";
+  if (days === 1) return "1 day";
+  if (days < 30) return `${days} days`;
+  const months = Math.floor(days / 30);
+  const remDays = days % 30;
+  if (months < 12) {
+    return remDays > 0 ? `${months} mo ${remDays} d` : `${months} ${months === 1 ? "month" : "months"}`;
+  }
+  const years = Math.floor(days / 365);
+  const remMo = Math.floor((days % 365) / 30);
+  return remMo > 0 ? `${years}y ${remMo}m` : `${years} ${years === 1 ? "year" : "years"}`;
 }
 
 function parseTagList(raw) {
@@ -204,7 +299,6 @@ function formatGoalCopy(q, { actual, target, missing, extra, passed, status, mat
   };
 }
 
-// Deduplicate versions within each group_id overlapping the window (pick latest starts_on)
 function getEffectiveQuotasForWindow(quotas, winStart, winEnd, cadenceFilter = null) {
   const byGroup = new Map();
   for (const q of quotas) {
@@ -222,17 +316,50 @@ function getEffectiveQuotasForWindow(quotas, winStart, winEnd, cadenceFilter = n
   return Array.from(byGroup.values()).sort((a, b) => a.title.localeCompare(b.title));
 }
 
+function getGymMaxWeightFromEntry(entry, matchText) {
+  const d = entry.details || {};
+  const needle = (matchText || "").trim().toLowerCase();
+
+  if (Array.isArray(d.exercises) && d.exercises.length > 0) {
+    let best = 0;
+    for (const ex of d.exercises) {
+      if (needle) {
+        const exName = (ex.name || "").toLowerCase();
+        const exGrp = (ex.group || "").toLowerCase();
+        if (exName !== needle && exGrp !== needle && !exName.includes(needle)) continue;
+      }
+      if (Array.isArray(ex.sets)) {
+        for (const s of ex.sets) {
+          if (s.is_max && Number(s.weight_kg) > best) {
+            best = Number(s.weight_kg);
+          }
+        }
+      } else if (ex.is_max && Number(ex.weight_kg) > best) {
+        best = Number(ex.weight_kg);
+      }
+    }
+    return best;
+  }
+
+  // Fallback for older Gym logs that only have top_weight_kg
+  return Number(d.top_weight_kg) || 0;
+}
+
 function matchesEntry(q, entry, materialsMap) {
   const normCat = normalizeCategoryKey(entry.category);
+  const normQuotaCats = Array.isArray(q.categories)
+    ? q.categories.map((c) => normalizeCategoryKey(c))
+    : [];
 
-  if (Array.isArray(q.categories) && q.categories.length > 0) {
-    if (!q.categories.includes(normCat)) return false;
+  if (normQuotaCats.length > 0) {
+    if (!normQuotaCats.includes(normCat)) return false;
   }
 
   if (Array.isArray(q.subcategories) && q.subcategories.length > 0) {
     const catSubs = Object.keys(getCategoryConfig(normCat).subcategories || {});
     if (catSubs.length > 1) {
-      if (!entry.subcategory || !q.subcategories.includes(entry.subcategory)) return false;
+      const effSub = getEffectiveSubcategory(entry);
+      if (!effSub || !q.subcategories.includes(effSub)) return false;
     }
   }
 
@@ -247,12 +374,17 @@ function matchesEntry(q, entry, materialsMap) {
   if (q.match_text && q.match_text.trim()) {
     const needle = q.match_text.trim().toLowerCase();
     const d = entry.details || {};
+    const exText = Array.isArray(d.exercises)
+      ? d.exercises.map((ex) => `${ex.name || ""} ${ex.group || ""}`).join(" ")
+      : "";
     const hay = [
       d.summit || "",
       d.topic || "",
       d.title || "",
       d.language_name || "",
+      d.sport_name || "",
       Array.isArray(d.muscles) ? d.muscles.join(" ") : "",
+      exText,
       entry.note || "",
       mat?.title || "",
       mat?.creator || "",
@@ -264,8 +396,12 @@ function matchesEntry(q, entry, materialsMap) {
 }
 
 function matchesMaterial(q, mat) {
-  if (Array.isArray(q.categories) && q.categories.length > 0) {
-    if (!q.categories.includes(mat.category)) return false;
+  const normQuotaCats = Array.isArray(q.categories)
+    ? q.categories.map((c) => normalizeCategoryKey(c))
+    : [];
+
+  if (normQuotaCats.length > 0) {
+    if (!normQuotaCats.includes(normalizeCategoryKey(mat.category))) return false;
   }
 
   if (Array.isArray(q.subcategories) && q.subcategories.length > 0) {
@@ -291,19 +427,11 @@ function matchesMaterial(q, mat) {
 
 function getCurrentWindow(cadence, todayKey) {
   if (cadence === "day") {
-    return {
-      start: todayKey,
-      end: todayKey,
-      label: `Today (${formatShortDate(todayKey)})`,
-    };
+    return { start: todayKey, end: todayKey, label: `Today (${formatShortDate(todayKey)})` };
   }
   if (cadence === "week") {
     const info = getISOWeekInfo(todayKey);
-    return {
-      start: info.weekStart,
-      end: info.weekEnd,
-      label: `This week (W${info.isoWeek})`,
-    };
+    return { start: info.weekStart, end: info.weekEnd, label: `This week (W${info.isoWeek})` };
   }
   if (cadence === "month") {
     const [y, m] = todayKey.split("-").map(Number);
@@ -322,7 +450,62 @@ function getCurrentWindow(cadence, todayKey) {
   return { start: null, end: null, label: "Overall" };
 }
 
+function evaluateManualGoal(q, manualCfg, todayKey) {
+  const start = Number(manualCfg.start) || 0;
+  const target = Number(q.target_value);
+  const unit = manualCfg.unit || "";
+  const unitSuffix = unit ? ` ${unit}` : "";
+  const logs = [...(manualCfg.logs || [])].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  const latest = logs.length > 0 ? logs[logs.length - 1] : null;
+  const current = latest ? Number(latest.value) : start;
+
+  const isDecreasing = target < start;
+  const totalSpan = Math.abs(target - start);
+  const gained = isDecreasing ? (start - current) : (current - start);
+  const pct = totalSpan > 0
+    ? Math.max(0, Math.min(100, Math.round((gained / totalSpan) * 100)))
+    : (current === target ? 100 : 0);
+
+  const reachedByValue = isDecreasing ? current <= target : current >= target;
+  const passed = Boolean(q.completed_on) || reachedByValue;
+  const matchedDate = q.completed_on || (reachedByValue && latest ? latest.date : null);
+
+  let status = "in_progress";
+  if (passed) status = "passed";
+  else if (q.starts_on && todayKey < q.starts_on) status = "upcoming";
+  else if (q.ends_on && todayKey > q.ends_on) status = "missed";
+
+  const remaining = Math.max(0, Math.round(Math.abs(target - current) * 10) / 10);
+  const curStr = formatNum(current, true);
+  const tgtStr = formatNum(target, true);
+  const remStr = formatNum(remaining, true);
+
+  return {
+    quota: q,
+    isManual: true,
+    manualCfg,
+    actual: current,
+    target,
+    passed,
+    missing: passed ? 0 : remaining,
+    extra: 0,
+    pct: passed ? 100 : pct,
+    status,
+    unit,
+    summaryText: `Current: ${curStr}${unitSuffix} → Target: ${tgtStr}${unitSuffix}`,
+    deltaText: passed
+      ? (matchedDate ? `Reached · ${formatShortDate(matchedDate)}` : "Reached")
+      : `${remStr}${unitSuffix} to go`,
+    matchedDate,
+  };
+}
+
 function evaluateQuotaInWindow(q, winStart, winEnd, state, todayKey = getTodayLocal()) {
+  const manualCfg = parseManualConfig(q);
+  if (manualCfg) {
+    return evaluateManualGoal(q, manualCfg, todayKey);
+  }
+
   const materialsMap = new Map(state.materials.map((m) => [m.id, m]));
   const effStart = q.cadence === "once" ? q.starts_on : winStart;
   const effEnd = q.cadence === "once" ? (q.ends_on || null) : winEnd;
@@ -333,41 +516,65 @@ function evaluateQuotaInWindow(q, winStart, winEnd, state, todayKey = getTodayLo
   let matchedDate = null;
 
   if (q.metric === "completed_materials") {
-    const done = state.materials.filter((mat) => {
-      if (mat.status !== "completed" || !mat.completed_at) return false;
-      if (effStart && mat.completed_at < effStart) return false;
-      if (effEnd && mat.completed_at > effEnd) return false;
-      return matchesMaterial(q, mat);
-    });
+    const done = state.materials
+      .filter((mat) => {
+        if (mat.status !== "completed" || !mat.completed_at) return false;
+        if (effStart && mat.completed_at < effStart) return false;
+        if (effEnd && mat.completed_at > effEnd) return false;
+        return matchesMaterial(q, mat);
+      })
+      .sort((a, b) => (a.completed_at || "").localeCompare(b.completed_at || ""));
     actual = done.length;
-    if (done.length > 0) matchedDate = done[0].completed_at;
+    if (done.length >= target && target > 0) matchedDate = done[target - 1].completed_at;
+    else if (done.length > 0) matchedDate = done[done.length - 1].completed_at;
   } else {
-    const matchingEntries = state.entries.filter((e) => {
-      if (effStart && e.entry_date < effStart) return false;
-      if (effEnd && e.entry_date > effEnd) return false;
-      return matchesEntry(q, e, materialsMap);
-    });
+    const matchingEntries = state.entries
+      .filter((e) => {
+        if (effStart && e.entry_date < effStart) return false;
+        if (effEnd && e.entry_date > effEnd) return false;
+        return matchesEntry(q, e, materialsMap);
+      })
+      .sort((a, b) => (a.entry_date || "").localeCompare(b.entry_date || ""));
 
     if (q.metric === "sessions") {
       actual = matchingEntries.length;
+      if (actual >= target && target > 0) matchedDate = matchingEntries[target - 1].entry_date;
     } else if (q.metric === "minutes") {
-      actual = matchingEntries.reduce((s, e) => s + (Number(e.details?.duration_min) || 0), 0);
+      let running = 0;
+      for (const e of matchingEntries) {
+        running += Number(e.details?.duration_min) || 0;
+        if (!matchedDate && running >= target) matchedDate = e.entry_date;
+      }
+      actual = running;
     } else if (q.metric === "pages") {
-      actual = matchingEntries.reduce((s, e) => s + (Number(e.details?.pages) || 0), 0);
+      let running = 0;
+      for (const e of matchingEntries) {
+        running += Number(e.details?.pages) || 0;
+        if (!matchedDate && running >= target) matchedDate = e.entry_date;
+      }
+      actual = running;
     } else if (q.metric === "distance_km") {
-      actual = matchingEntries.reduce((s, e) => s + (Number(e.details?.distance_km) || 0), 0);
+      let running = 0;
+      for (const e of matchingEntries) {
+        running += Number(e.details?.distance_km) || 0;
+        if (!matchedDate && running >= target) matchedDate = e.entry_date;
+      }
+      actual = running;
     } else if (q.metric === "max_weight_kg") {
-      const weights = matchingEntries
-        .map((e) => Number(e.details?.top_weight_kg) || 0)
-        .filter((w) => w > 0);
-      actual = weights.length > 0 ? Math.max(...weights) : 0;
+      let best = 0;
+      for (const e of matchingEntries) {
+        const w = getGymMaxWeightFromEntry(e, q.match_text);
+        if (w > best) best = w;
+        if (!matchedDate && w >= target) matchedDate = e.entry_date;
+      }
+      actual = best;
     } else if (q.metric === "checklist") {
       if (q.completed_on) {
         actual = 1;
         matchedDate = q.completed_on;
       } else if (q.match_text && q.match_text.trim() && matchingEntries.length > 0) {
         actual = 1;
-        matchedDate = matchingEntries[matchingEntries.length - 1].entry_date;
+        matchedDate = matchingEntries[0].entry_date;
       }
     }
   }
@@ -400,6 +607,7 @@ function evaluateQuotaInWindow(q, winStart, winEnd, state, todayKey = getTodayLo
 
   return {
     quota: q,
+    isManual: false,
     actual,
     target,
     passed,
@@ -412,6 +620,58 @@ function evaluateQuotaInWindow(q, winStart, winEnd, state, todayKey = getTodayLo
     deltaText: copy.deltaText,
     matchedDate,
   };
+}
+
+// Exported for Stats -> Achievements -> Reached Goals
+export function getReachedGoals(state) {
+  const todayKey = getTodayLocal();
+  const reached = [];
+
+  for (const q of (state.quotas || [])) {
+    const manualCfg = parseManualConfig(q);
+    if (manualCfg) {
+      const ev = evaluateManualGoal(q, manualCfg, todayKey);
+      if (ev.passed) {
+        const reachedDate = q.completed_on || ev.matchedDate || todayKey;
+        const unitSuffix = manualCfg.unit ? ` ${manualCfg.unit}` : "";
+        reached.push({
+          quota: q,
+          title: q.title,
+          startsOn: q.starts_on,
+          reachedDate,
+          durationText: formatGoalDuration(q.starts_on, reachedDate),
+          detailText: `${formatNum(manualCfg.start, true)}${unitSuffix} → ${formatNum(ev.actual, true)}${unitSuffix}`,
+          badgeText: `${formatNum(q.target_value, true)}${unitSuffix}`,
+          color: "#30d158",
+        });
+      }
+      continue;
+    }
+
+    if (q.cadence === "once" || q.completed_on) {
+      const ev = evaluateQuotaInWindow(q, q.starts_on, q.ends_on || null, state, todayKey);
+      if (ev.passed || q.completed_on) {
+        const reachedDate = q.completed_on || ev.matchedDate || q.ends_on || q.starts_on;
+        const firstCat = Array.isArray(q.categories) && q.categories.length > 0
+          ? getCategoryConfig(q.categories[0])
+          : null;
+        reached.push({
+          quota: q,
+          title: q.title,
+          startsOn: q.starts_on,
+          reachedDate,
+          durationText: formatGoalDuration(q.starts_on, reachedDate),
+          detailText: q.match_text ? `${ev.summaryText} · ${q.match_text}` : ev.summaryText,
+          badgeText: q.metric === "checklist"
+            ? "Done"
+            : `${formatNum(q.target_value, METRIC_META[q.metric]?.isFloat)} ${getMetricUnitForScope(q.metric, q.categories)}`.trim(),
+          color: firstCat?.color || "#30d158",
+        });
+      }
+    }
+  }
+
+  return reached.sort((a, b) => (b.reachedDate || "").localeCompare(a.reachedDate || ""));
 }
 
 function evaluateDailyQuotasForWeek(weekInfo, state, todayKey) {
@@ -490,7 +750,6 @@ function evaluateDailyQuotasForWeek(weekInfo, state, todayKey) {
   return items.sort((a, b) => a.quota.title.localeCompare(b.quota.title));
 }
 
-// Exported for Calendar -> Weeks breakdown
 export function evaluateQuotasForWeek(weekInfo, state) {
   const todayKey = getTodayLocal();
   const dailyItems = evaluateDailyQuotasForWeek(weekInfo, state, todayKey);
@@ -507,7 +766,6 @@ export function evaluateQuotasForWeek(weekInfo, state) {
     ),
   ];
 
-  // One-off goals due in this week or completed during this week
   const milestoneItems = state.quotas
     .filter((q) => {
       if (q.cadence !== "once") return false;
@@ -532,7 +790,6 @@ export function evaluateQuotasForWeek(weekInfo, state) {
   };
 }
 
-// Exported for compact pill on each week row inside Calendar -> Weeks
 export function getQuotaWeekBadge(weekInfo, state) {
   const res = evaluateQuotasForWeek(weekInfo, state);
   if (res.weeklyItems.length === 0) return null;
@@ -546,6 +803,9 @@ export function getQuotaWeekBadge(weekInfo, state) {
 }
 
 function getScopeChips(q) {
+  if (parseManualConfig(q)) {
+    return [{ text: "Personal · Manual updates", kind: "cat" }];
+  }
   const chips = [];
   if (Array.isArray(q.categories) && q.categories.length > 0) {
     const labels = q.categories.map((k) => getCategoryConfig(k).label);
@@ -568,7 +828,7 @@ function getScopeChips(q) {
     }
   }
   if (q.match_text && q.match_text.trim()) {
-    chips.push({ text: `"${q.match_text.trim()}"`, kind: "match" });
+    chips.push({ text: q.metric === "max_weight_kg" ? q.match_text.trim() : `"${q.match_text.trim()}"`, kind: "match" });
   }
   return chips;
 }
@@ -614,6 +874,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     filter: "active", // "active" | "history" | "all"
     editingId: null,
     targetSourceId: null,
+    updatingManualId: null,
     form: null,
   };
 
@@ -628,10 +889,13 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
   function makeEmptyForm() {
     const today = getTodayLocal();
     return {
+      isManual: false,
       title: "",
       cadence: "week",
       metric: "sessions",
       target_value: "2",
+      manual_start: "",
+      manual_unit: "kg",
       categories: new Set(["gym", "running", "hiking"]),
       subcategories: new Set(),
       tags: "",
@@ -651,17 +915,22 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
   }
 
   function openEditForm(q) {
+    const manualCfg = parseManualConfig(q);
     gState.mode = "form";
     gState.editingId = q.id;
     gState.form = {
+      isManual: Boolean(manualCfg),
       title: q.title,
       cadence: q.cadence,
       metric: q.metric,
       target_value: String(q.target_value),
-      categories: new Set(Array.isArray(q.categories) ? q.categories : []),
+      manual_start: manualCfg ? String(manualCfg.start) : "",
+      manual_unit: manualCfg ? manualCfg.unit : "kg",
+      manual_logs: manualCfg ? manualCfg.logs : [],
+      categories: new Set(Array.isArray(q.categories) ? q.categories.map(normalizeCategoryKey) : []),
       subcategories: new Set(Array.isArray(q.subcategories) ? q.subcategories : []),
       tags: Array.isArray(q.required_tags) ? q.required_tags.join(", ") : "",
-      match_text: q.match_text || "",
+      match_text: manualCfg ? "" : (q.match_text || ""),
       starts_on: q.starts_on,
       ends_on: q.ends_on || "",
       indefinitely: !q.ends_on,
@@ -717,9 +986,10 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
   }
 
   function renderQuotaCard(q, today, futureVersions = []) {
+    const manualCfg = parseManualConfig(q);
     const curWin = getCurrentWindow(q.cadence, today);
     const inCurWin = q.cadence === "once" || isQuotaActiveInWindow(q, curWin.start, curWin.end);
-    const ev = q.cadence === "once"
+    const ev = (manualCfg || q.cadence === "once")
       ? evaluateQuotaInWindow(q, q.starts_on, q.ends_on || null, state, today)
       : inCurWin
         ? evaluateQuotaInWindow(q, curWin.start, curWin.end, state, today)
@@ -735,7 +1005,9 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
 
     const kicker = document.createElement("div");
     kicker.className = "lib-card-kicker";
-    kicker.textContent = `${CADENCE_META[q.cadence]?.label || q.cadence} · ${formatQuotaRange(q)}`;
+    kicker.textContent = manualCfg
+      ? `Personal · ${formatQuotaRange(q)}`
+      : `${CADENCE_META[q.cadence]?.label || q.cadence} · ${formatQuotaRange(q)}`;
     titles.appendChild(kicker);
 
     const h3 = document.createElement("h3");
@@ -747,7 +1019,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     const statusBadge = document.createElement("span");
     statusBadge.className = `quota-badge ${ev.status}`;
     statusBadge.textContent = ev.status === "passed"
-      ? "Passed"
+      ? (manualCfg ? "Reached" : "Passed")
       : ev.status === "missed"
         ? "Missed"
         : ev.status === "upcoming"
@@ -773,7 +1045,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     progRow.className = "quota-prog-row";
     const progMain = document.createElement("span");
     progMain.className = "lib-progress-text";
-    const winLabel = q.cadence === "once" ? "" : `${curWin.label}: `;
+    const winLabel = (manualCfg || q.cadence === "once") ? "" : `${curWin.label}: `;
     progMain.textContent = inCurWin
       ? `${winLabel}${ev.summaryText}`
       : `Target: ${q.metric === "checklist" ? "Done" : `${q.target_value} ${getMetricUnitForScope(q.metric, q.categories)}`.trim()}`;
@@ -787,7 +1059,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     }
     card.appendChild(progRow);
 
-    if (q.metric !== "checklist") {
+    if (manualCfg || q.metric !== "checklist") {
       const track = document.createElement("div");
       track.className = "progress-track";
       const fill = document.createElement("div");
@@ -802,7 +1074,106 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       card.appendChild(track);
     }
 
-    if (q.cadence === "day") {
+    // Manual progress logs & inline update form
+    if (manualCfg) {
+      const sortedLogs = [...manualCfg.logs].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+      if (sortedLogs.length > 0) {
+        const logStrip = document.createElement("div");
+        logStrip.className = "goal-manual-logs";
+        for (const lg of sortedLogs.slice(0, 4)) {
+          const item = document.createElement("span");
+          item.className = "goal-manual-pill";
+          const unitSuf = manualCfg.unit ? ` ${manualCfg.unit}` : "";
+          item.textContent = `${formatShortDate(lg.date)}: ${formatNum(lg.value, true)}${unitSuf}`;
+          logStrip.appendChild(item);
+        }
+        card.appendChild(logStrip);
+      }
+
+      if (gState.updatingManualId === q.id) {
+        const upForm = document.createElement("form");
+        upForm.className = "goal-manual-form";
+
+        const row = document.createElement("div");
+        row.className = "two-col";
+        const dIn = document.createElement("input");
+        dIn.type = "date";
+        dIn.className = "bare-input compact-input";
+        dIn.required = true;
+        dIn.value = today;
+
+        const vIn = document.createElement("input");
+        vIn.type = "number";
+        vIn.className = "bare-input compact-input";
+        vIn.step = "0.1";
+        vIn.required = true;
+        vIn.placeholder = manualCfg.unit ? `Value (${manualCfg.unit})` : "New value";
+        vIn.value = String(ev.actual);
+
+        row.appendChild(dIn);
+        row.appendChild(vIn);
+        upForm.appendChild(row);
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "lib-card-actions";
+        const svBtn = document.createElement("button");
+        svBtn.type = "submit";
+        svBtn.className = "mini-action-btn primary";
+        svBtn.textContent = "Save update";
+        const cnBtn = document.createElement("button");
+        cnBtn.type = "button";
+        cnBtn.className = "mini-action-btn";
+        cnBtn.textContent = "Cancel";
+        cnBtn.addEventListener("click", () => {
+          gState.updatingManualId = null;
+          renderList();
+        });
+        btnRow.appendChild(svBtn);
+        btnRow.appendChild(cnBtn);
+        upForm.appendChild(btnRow);
+
+        upForm.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const newDate = dIn.value;
+          const newVal = Number(vIn.value);
+          if (!newDate || Number.isNaN(newVal)) return;
+
+          const nextLogs = [...manualCfg.logs, { date: newDate, value: newVal }];
+          const isDecreasing = Number(q.target_value) < Number(manualCfg.start);
+          const reached = isDecreasing
+            ? newVal <= Number(q.target_value)
+            : newVal >= Number(q.target_value);
+
+          svBtn.disabled = true;
+          try {
+            const updatePayload = {
+              match_text: serializeManualConfig({
+                unit: manualCfg.unit,
+                start: manualCfg.start,
+                logs: nextLogs,
+              }),
+            };
+            if (reached && !q.completed_on) {
+              updatePayload.completed_on = newDate;
+            }
+            const { error } = await sb.from("quotas").update(updatePayload).eq("id", q.id);
+            if (error) {
+              showToast(error.message, "error");
+              return;
+            }
+            gState.updatingManualId = null;
+            await onDataChanged();
+            showToast(reached ? "Goal reached! Added to Achievements" : "Progress updated", "success");
+          } finally {
+            svBtn.disabled = false;
+          }
+        });
+
+        card.appendChild(upForm);
+      }
+    }
+
+    if (!manualCfg && q.cadence === "day") {
       const history = getRecentDayHistory(q, state, today, 7);
       if (history.length > 0) {
         const strip = document.createElement("div");
@@ -818,7 +1189,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       }
     }
 
-    if (q.cadence === "week") {
+    if (!manualCfg && q.cadence === "week") {
       const history = getRecentWeekHistory(q, state, today, 8);
       if (history.length > 0) {
         const strip = document.createElement("div");
@@ -853,18 +1224,34 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       }
     }
 
-    const versionsCount = state.quotas.filter((other) => other.group_id === q.group_id).length;
-    if (versionsCount > 1) {
-      const vHint = document.createElement("div");
-      vHint.className = "field-hint";
-      vHint.textContent = `Versioned goal (${versionsCount} versions kept for past stats)`;
-      card.appendChild(vHint);
-    }
-
     const actions = document.createElement("div");
     actions.className = "lib-card-actions";
 
-    if (q.metric === "checklist") {
+    if (manualCfg) {
+      if (!q.completed_on) {
+        const logUpBtn = document.createElement("button");
+        logUpBtn.type = "button";
+        logUpBtn.className = "mini-action-btn primary";
+        logUpBtn.textContent = gState.updatingManualId === q.id ? "Close" : "+ Log update";
+        logUpBtn.addEventListener("click", () => {
+          gState.updatingManualId = gState.updatingManualId === q.id ? null : q.id;
+          renderList();
+        });
+        actions.appendChild(logUpBtn);
+      } else {
+        const reopenBtn = document.createElement("button");
+        reopenBtn.type = "button";
+        reopenBtn.className = "mini-action-btn";
+        reopenBtn.textContent = "Reopen";
+        reopenBtn.addEventListener("click", async () => {
+          const { error } = await sb.from("quotas").update({ completed_on: null }).eq("id", q.id);
+          if (error) { showToast(error.message, "error"); return; }
+          await onDataChanged();
+          showToast("Goal reopened", "success");
+        });
+        actions.appendChild(reopenBtn);
+      }
+    } else if (q.metric === "checklist") {
       const doneBtn = document.createElement("button");
       doneBtn.type = "button";
       doneBtn.className = "mini-action-btn" + (q.completed_on ? "" : " primary");
@@ -885,7 +1272,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     }
 
     const isEnded = Boolean(q.ends_on && q.ends_on < today);
-    if (q.cadence !== "once" && !isEnded && q.metric !== "checklist") {
+    if (!manualCfg && q.cadence !== "once" && !isEnded && q.metric !== "checklist") {
       const chBtn = document.createElement("button");
       chBtn.type = "button";
       chBtn.className = "mini-action-btn primary";
@@ -951,7 +1338,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       const p = document.createElement("p");
       p.className = "placeholder-desc";
       p.textContent = state.quotas.length === 0
-        ? "Create combined targets (Sport = Gym + Running + Hiking), tag quotas (#top500letterboxd), checklists (Babia Góra) or strength goals (100 kg bench)."
+        ? "Create auto-tracked goals (20 books, 100 kg Flat Barbell Press, 2× sport/week) or personal goals with manual updates (80 kg weight)."
         : "Switch filter above or add a new goal.";
       empty.appendChild(t);
       empty.appendChild(p);
@@ -985,6 +1372,28 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     header.appendChild(h1);
     root.appendChild(header);
 
+    // Goal type switcher (Auto from logs vs Personal manual updates)
+    if (!isEdit) {
+      const typeSeg = document.createElement("div");
+      typeSeg.className = "segmented st-mode-seg";
+      for (const [isMan, label] of [[false, "Auto (from logs)"], [true, "Personal (manual)"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "seg-btn" + (f.isManual === isMan ? " active" : "");
+        b.textContent = label;
+        b.addEventListener("click", () => {
+          f.isManual = isMan;
+          if (isMan) {
+            f.cadence = "once";
+            f.target_value = f.target_value || "80";
+          }
+          renderForm();
+        });
+        typeSeg.appendChild(b);
+      }
+      root.appendChild(typeSeg);
+    }
+
     const form = document.createElement("form");
     form.className = "log-form";
 
@@ -999,189 +1408,291 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     tIn.type = "text";
     tIn.className = "bare-input";
     tIn.required = true;
-    tIn.placeholder = "e.g. Sport 2x/week, Top 500, Bench 100 kg";
+    tIn.placeholder = f.isManual
+      ? "e.g. Reach 80 kg body weight"
+      : "e.g. Read 20 books, Bench 100 kg, Sport 2×/week";
     tIn.value = f.title;
     tIn.addEventListener("input", () => { f.title = tIn.value; });
     tWrap.appendChild(tIn);
     mainCard.appendChild(tWrap);
 
-    const cadWrap = document.createElement("div");
-    cadWrap.className = "field-stack";
-    const cadLbl = document.createElement("span");
-    cadLbl.className = "field-label";
-    cadLbl.textContent = "Period";
-    const cadPills = document.createElement("div");
-    cadPills.className = "wrap-chips";
-    for (const [ck, cm] of Object.entries(CADENCE_META)) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "chip" + (f.cadence === ck ? " active" : "");
-      b.textContent = cm.label;
-      b.addEventListener("click", () => {
-        f.cadence = ck;
-        if (ck === "once" && f.indefinitely) {
-          f.indefinitely = false;
-        }
-        if (ck !== "once" && f.metric === "checklist") {
-          f.metric = "sessions";
-          f.target_value = String(METRIC_META.sessions.defaultTarget);
-        }
-        renderForm();
-      });
-      cadPills.appendChild(b);
-    }
-    cadWrap.appendChild(cadLbl);
-    cadWrap.appendChild(cadPills);
-    mainCard.appendChild(cadWrap);
+    if (f.isManual) {
+      const numRow = document.createElement("div");
+      numRow.className = "two-col";
 
-    const metRow = document.createElement("div");
-    metRow.className = f.metric === "checklist" ? "field-stack" : "two-col";
+      const stWrap = document.createElement("div");
+      stWrap.className = "field-stack";
+      stWrap.innerHTML = `<label class="field-label" for="q-man-start">Starting value</label>`;
+      const stIn = document.createElement("input");
+      stIn.id = "q-man-start";
+      stIn.type = "number";
+      stIn.step = "0.1";
+      stIn.className = "bare-input";
+      stIn.required = true;
+      stIn.placeholder = "e.g. 88";
+      stIn.value = f.manual_start;
+      stIn.addEventListener("input", () => { f.manual_start = stIn.value; });
+      stWrap.appendChild(stIn);
 
-    const mWrap = document.createElement("div");
-    mWrap.className = "field-stack";
-    mWrap.innerHTML = `<label class="field-label" for="q-metric">Metric</label>`;
-    const mSel = document.createElement("select");
-    mSel.id = "q-metric";
-    mSel.className = "bare-select";
-    for (const [mk, mm] of Object.entries(METRIC_META)) {
-      const o = document.createElement("option");
-      o.value = mk;
-      if (mk === "checklist" && f.cadence !== "once") {
-        o.textContent = "Checklist (One-off only)";
-        o.disabled = true;
-      } else {
-        o.textContent = mm.label;
-      }
-      if (f.metric === mk) o.selected = true;
-      mSel.appendChild(o);
-    }
-    mSel.addEventListener("change", () => {
-      f.metric = mSel.value;
-      if (!isEdit) {
-        f.target_value = String(METRIC_META[f.metric].defaultTarget);
-      }
-      renderForm();
-    });
-    mWrap.appendChild(mSel);
-    metRow.appendChild(mWrap);
+      const tgWrap = document.createElement("div");
+      tgWrap.className = "field-stack";
+      tgWrap.innerHTML = `<label class="field-label" for="q-man-target">Target value</label>`;
+      const tgIn = document.createElement("input");
+      tgIn.id = "q-man-target";
+      tgIn.type = "number";
+      tgIn.step = "0.1";
+      tgIn.className = "bare-input";
+      tgIn.required = true;
+      tgIn.placeholder = "e.g. 80";
+      tgIn.value = f.target_value;
+      tgIn.addEventListener("input", () => { f.target_value = tgIn.value; });
+      tgWrap.appendChild(tgIn);
 
-    if (f.metric !== "checklist") {
-      const tgtWrap = document.createElement("div");
-      tgtWrap.className = "field-stack";
-      tgtWrap.innerHTML = `<label class="field-label" for="q-target">Target (${getMetricUnitForScope(f.metric, f.categories)})</label>`;
-      const tgtIn = document.createElement("input");
-      tgtIn.id = "q-target";
-      tgtIn.type = "number";
-      tgtIn.className = "bare-input";
-      tgtIn.required = true;
-      tgtIn.min = METRIC_META[f.metric].isFloat ? "0.1" : "1";
-      tgtIn.step = METRIC_META[f.metric].isFloat ? "0.1" : "1";
-      tgtIn.value = f.target_value;
-      tgtIn.addEventListener("input", () => { f.target_value = tgtIn.value; });
-      tgtWrap.appendChild(tgtIn);
-      metRow.appendChild(tgtWrap);
-    }
-    mainCard.appendChild(metRow);
-    form.appendChild(mainCard);
+      numRow.appendChild(stWrap);
+      numRow.appendChild(tgWrap);
+      mainCard.appendChild(numRow);
 
-    const scopeCard = document.createElement("div");
-    scopeCard.className = "surface-card form-surface";
+      const uWrap = document.createElement("div");
+      uWrap.className = "field-stack";
+      uWrap.innerHTML = `<label class="field-label" for="q-man-unit">Unit (optional)</label>`;
+      const uIn = document.createElement("input");
+      uIn.id = "q-man-unit";
+      uIn.type = "text";
+      uIn.className = "bare-input";
+      uIn.placeholder = "e.g. kg, %, PLN";
+      uIn.value = f.manual_unit;
+      uIn.addEventListener("input", () => { f.manual_unit = uIn.value; });
+      uWrap.appendChild(uIn);
+      mainCard.appendChild(uWrap);
 
-    const cWrap = document.createElement("div");
-    cWrap.className = "field-stack";
-    const cLbl = document.createElement("span");
-    cLbl.className = "field-label";
-    cLbl.textContent = "Categories (empty = all)";
-    const cPills = document.createElement("div");
-    cPills.className = "wrap-chips";
-    for (const [k, cfg] of Object.entries(CATEGORIES)) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "chip" + (f.categories.has(k) ? " active" : "");
-      const dot = document.createElement("span");
-      dot.className = "chip-dot";
-      dot.style.backgroundColor = cfg.color;
-      const txt = document.createElement("span");
-      txt.textContent = cfg.label;
-      b.appendChild(dot);
-      b.appendChild(txt);
-      b.addEventListener("click", () => {
-        if (f.categories.has(k)) {
-          f.categories.delete(k);
-          for (const sub of Object.keys(cfg.subcategories || {})) f.subcategories.delete(sub);
-        } else {
-          f.categories.add(k);
-        }
-        renderForm();
-      });
-      cPills.appendChild(b);
-    }
-    cWrap.appendChild(cLbl);
-    cWrap.appendChild(cPills);
-    scopeCard.appendChild(cWrap);
+      const mHint = document.createElement("p");
+      mHint.className = "field-hint";
+      mHint.textContent = "Log periodic updates directly on the goal card. Works for both increasing and decreasing targets.";
+      mainCard.appendChild(mHint);
 
-    const availSubs = [];
-    for (const ck of f.categories) {
-      const subs = CATEGORIES[ck]?.subcategories || {};
-      const keys = Object.keys(subs);
-      if (keys.length > 1) {
-        for (const sk of keys) {
-          availSubs.push({ key: sk, label: getSubcategoryLabel(ck, sk) });
-        }
-      }
-    }
-    if (availSubs.length > 0) {
-      const sWrap = document.createElement("div");
-      sWrap.className = "field-stack";
-      const sLbl = document.createElement("span");
-      sLbl.className = "field-label";
-      sLbl.textContent = "Types filter (optional — empty = all)";
-      const sPills = document.createElement("div");
-      sPills.className = "wrap-chips";
-      for (const sObj of availSubs) {
+      form.appendChild(mainCard);
+    } else {
+      // Categories FIRST so metric list filters cleanly to matching categories
+      const cWrap = document.createElement("div");
+      cWrap.className = "field-stack";
+      const cLbl = document.createElement("span");
+      cLbl.className = "field-label";
+      cLbl.textContent = "Categories (empty = all)";
+      const cPills = document.createElement("div");
+      cPills.className = "wrap-chips";
+      for (const [k, cfg] of Object.entries(CATEGORIES)) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "chip chip-sm" + (f.subcategories.has(sObj.key) ? " active" : "");
-        b.textContent = sObj.label;
+        b.className = "chip" + (f.categories.has(k) ? " active" : "");
+        const dot = document.createElement("span");
+        dot.className = "chip-dot";
+        dot.style.backgroundColor = cfg.color;
+        const txt = document.createElement("span");
+        txt.textContent = cfg.label;
+        b.appendChild(dot);
+        b.appendChild(txt);
         b.addEventListener("click", () => {
-          if (f.subcategories.has(sObj.key)) f.subcategories.delete(sObj.key);
-          else f.subcategories.add(sObj.key);
+          if (f.categories.has(k)) {
+            f.categories.delete(k);
+            for (const sub of Object.keys(cfg.subcategories || {})) f.subcategories.delete(sub);
+          } else {
+            f.categories.add(k);
+          }
+          const allowed = getAllowedMetricsForCategories(f.categories, f.cadence);
+          if (!allowed.includes(f.metric)) {
+            f.metric = allowed[0];
+            if (!isEdit) f.target_value = String(METRIC_META[f.metric].defaultTarget);
+          }
           renderForm();
         });
-        sPills.appendChild(b);
+        cPills.appendChild(b);
       }
-      sWrap.appendChild(sLbl);
-      sWrap.appendChild(sPills);
-      scopeCard.appendChild(sWrap);
+      cWrap.appendChild(cLbl);
+      cWrap.appendChild(cPills);
+      mainCard.appendChild(cWrap);
+
+      const cadWrap = document.createElement("div");
+      cadWrap.className = "field-stack";
+      const cadLbl = document.createElement("span");
+      cadLbl.className = "field-label";
+      cadLbl.textContent = "Period";
+      const cadPills = document.createElement("div");
+      cadPills.className = "wrap-chips";
+      for (const [ck, cm] of Object.entries(CADENCE_META)) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip" + (f.cadence === ck ? " active" : "");
+        b.textContent = cm.label;
+        b.addEventListener("click", () => {
+          f.cadence = ck;
+          if (ck === "once" && f.indefinitely) {
+            f.indefinitely = false;
+          }
+          const allowed = getAllowedMetricsForCategories(f.categories, f.cadence);
+          if (!allowed.includes(f.metric)) {
+            f.metric = allowed[0];
+            if (!isEdit) f.target_value = String(METRIC_META[f.metric].defaultTarget);
+          }
+          renderForm();
+        });
+        cadPills.appendChild(b);
+      }
+      cadWrap.appendChild(cadLbl);
+      cadWrap.appendChild(cadPills);
+      mainCard.appendChild(cadWrap);
+
+      const allowedMetrics = getAllowedMetricsForCategories(f.categories, f.cadence);
+      if (!allowedMetrics.includes(f.metric)) {
+        f.metric = allowedMetrics[0];
+      }
+
+      const metRow = document.createElement("div");
+      metRow.className = f.metric === "checklist" ? "field-stack" : "two-col";
+
+      const mWrap = document.createElement("div");
+      mWrap.className = "field-stack";
+      mWrap.innerHTML = `<label class="field-label" for="q-metric">Metric</label>`;
+      const mSel = document.createElement("select");
+      mSel.id = "q-metric";
+      mSel.className = "bare-select";
+      for (const mk of allowedMetrics) {
+        const o = document.createElement("option");
+        o.value = mk;
+        o.textContent = getMetricLabelForScope(mk, f.categories);
+        if (f.metric === mk) o.selected = true;
+        mSel.appendChild(o);
+      }
+      mSel.addEventListener("change", () => {
+        f.metric = mSel.value;
+        if (!isEdit) {
+          f.target_value = String(METRIC_META[f.metric].defaultTarget);
+        }
+        renderForm();
+      });
+      mWrap.appendChild(mSel);
+      metRow.appendChild(mWrap);
+
+      if (f.metric !== "checklist") {
+        const tgtWrap = document.createElement("div");
+        tgtWrap.className = "field-stack";
+        tgtWrap.innerHTML = `<label class="field-label" for="q-target">Target (${getMetricUnitForScope(f.metric, f.categories)})</label>`;
+        const tgtIn = document.createElement("input");
+        tgtIn.id = "q-target";
+        tgtIn.type = "number";
+        tgtIn.className = "bare-input";
+        tgtIn.required = true;
+        tgtIn.min = METRIC_META[f.metric].isFloat ? "0.1" : "1";
+        tgtIn.step = METRIC_META[f.metric].isFloat ? "0.1" : "1";
+        tgtIn.value = f.target_value;
+        tgtIn.addEventListener("input", () => { f.target_value = tgtIn.value; });
+        tgtWrap.appendChild(tgtIn);
+        metRow.appendChild(tgtWrap);
+      }
+      mainCard.appendChild(metRow);
+      form.appendChild(mainCard);
+
+      // Filters card (subcategories, gym exercise picker, tags, keyword)
+      const scopeCard = document.createElement("div");
+      scopeCard.className = "surface-card form-surface";
+
+      // Gym specific exercise selector when tracking max_weight_kg
+      if (f.metric === "max_weight_kg" && (f.categories.size === 0 || f.categories.has("gym"))) {
+        const exWrap = document.createElement("div");
+        exWrap.className = "field-stack";
+        exWrap.innerHTML = `<label class="field-label" for="q-gym-ex">Target exercise (reads "Max" sets from Gym logs)</label>`;
+        const exSel = document.createElement("select");
+        exSel.id = "q-gym-ex";
+        exSel.className = "bare-select";
+
+        const anyOpt = document.createElement("option");
+        anyOpt.value = "";
+        anyOpt.textContent = "— Any exercise / overall top weight —";
+        exSel.appendChild(anyOpt);
+
+        for (const [grp, names] of Object.entries(GYM_EXERCISES)) {
+          const og = document.createElement("optgroup");
+          og.label = grp;
+          for (const n of names) {
+            const o = document.createElement("option");
+            o.value = n;
+            o.textContent = n;
+            if (f.match_text === n) o.selected = true;
+            og.appendChild(o);
+          }
+          exSel.appendChild(og);
+        }
+        exSel.addEventListener("change", () => {
+          f.match_text = exSel.value;
+        });
+        exWrap.appendChild(exSel);
+        scopeCard.appendChild(exWrap);
+      }
+
+      const availSubs = [];
+      for (const ck of f.categories) {
+        const subs = CATEGORIES[ck]?.subcategories || {};
+        const keys = Object.keys(subs);
+        if (keys.length > 1) {
+          for (const sk of keys) {
+            availSubs.push({ key: sk, label: getSubcategoryLabel(ck, sk) });
+          }
+        }
+      }
+      if (availSubs.length > 0) {
+        const sWrap = document.createElement("div");
+        sWrap.className = "field-stack";
+        const sLbl = document.createElement("span");
+        sLbl.className = "field-label";
+        sLbl.textContent = "Types filter (optional — empty = all)";
+        const sPills = document.createElement("div");
+        sPills.className = "wrap-chips";
+        for (const sObj of availSubs) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "chip chip-sm" + (f.subcategories.has(sObj.key) ? " active" : "");
+          b.textContent = sObj.label;
+          b.addEventListener("click", () => {
+            if (f.subcategories.has(sObj.key)) f.subcategories.delete(sObj.key);
+            else f.subcategories.add(sObj.key);
+            renderForm();
+          });
+          sPills.appendChild(b);
+        }
+        sWrap.appendChild(sLbl);
+        sWrap.appendChild(sPills);
+        scopeCard.appendChild(sWrap);
+      }
+
+      const tagWrap = document.createElement("div");
+      tagWrap.className = "field-stack";
+      tagWrap.innerHTML = `<label class="field-label" for="q-tags">Required tags (optional, comma-separated)</label>`;
+      const tagIn = document.createElement("input");
+      tagIn.id = "q-tags";
+      tagIn.type = "text";
+      tagIn.className = "bare-input";
+      tagIn.placeholder = "e.g. top500letterboxd";
+      tagIn.value = f.tags;
+      tagIn.addEventListener("input", () => { f.tags = tagIn.value; });
+      tagWrap.appendChild(tagIn);
+      scopeCard.appendChild(tagWrap);
+
+      if (f.metric !== "max_weight_kg") {
+        const mtWrap = document.createElement("div");
+        mtWrap.className = "field-stack";
+        mtWrap.innerHTML = `<label class="field-label" for="q-match">Keyword match (optional)</label>`;
+        const mtIn = document.createElement("input");
+        mtIn.id = "q-match";
+        mtIn.type = "text";
+        mtIn.className = "bare-input";
+        mtIn.placeholder = "e.g. Babia Góra, Russian";
+        mtIn.value = f.match_text;
+        mtIn.addEventListener("input", () => { f.match_text = mtIn.value; });
+        mtWrap.appendChild(mtIn);
+        scopeCard.appendChild(mtWrap);
+      }
+
+      form.appendChild(scopeCard);
     }
-
-    const tagWrap = document.createElement("div");
-    tagWrap.className = "field-stack";
-    tagWrap.innerHTML = `<label class="field-label" for="q-tags">Required tags (optional, comma-separated)</label>`;
-    const tagIn = document.createElement("input");
-    tagIn.id = "q-tags";
-    tagIn.type = "text";
-    tagIn.className = "bare-input";
-    tagIn.placeholder = "e.g. top500letterboxd";
-    tagIn.value = f.tags;
-    tagIn.addEventListener("input", () => { f.tags = tagIn.value; });
-    tagWrap.appendChild(tagIn);
-    scopeCard.appendChild(tagWrap);
-
-    const mtWrap = document.createElement("div");
-    mtWrap.className = "field-stack";
-    mtWrap.innerHTML = `<label class="field-label" for="q-match">Keyword match (optional)</label>`;
-    const mtIn = document.createElement("input");
-    mtIn.id = "q-match";
-    mtIn.type = "text";
-    mtIn.className = "bare-input";
-    mtIn.placeholder = "e.g. Babia Góra, Bench";
-    mtIn.value = f.match_text;
-    mtIn.addEventListener("input", () => { f.match_text = mtIn.value; });
-    mtWrap.appendChild(mtIn);
-    scopeCard.appendChild(mtWrap);
-
-    form.appendChild(scopeCard);
 
     const dateCard = document.createElement("div");
     dateCard.className = "surface-card form-surface";
@@ -1222,7 +1733,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
     indefLabel.htmlFor = "q-indef";
     const indefText = document.createElement("div");
     indefText.className = "toggle-check-label";
-    indefText.innerHTML = `<span>Indefinitely</span><span class="toggle-check-sub">No end date — you can change target or end it anytime</span>`;
+    indefText.innerHTML = `<span>Indefinitely</span><span class="toggle-check-sub">No end date — you can end it anytime</span>`;
     const indefCb = document.createElement("input");
     indefCb.type = "checkbox";
     indefCb.id = "q-indef";
@@ -1251,7 +1762,7 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn btn-danger-soft";
-      delBtn.textContent = "Delete this goal version";
+      delBtn.textContent = "Delete this goal";
       delBtn.addEventListener("click", async () => {
         if (!confirm(`Delete "${f.title}"?`)) return;
         const { error } = await sb.from("quotas").delete().eq("id", gState.editingId);
@@ -1280,23 +1791,52 @@ export function initGoals({ sb, state, onDataChanged, showToast }) {
         showToast("End date must be on or after start date", "error");
         return;
       }
-      if (f.metric === "checklist" && f.cadence !== "once") {
-        showToast("Checklist is only available for One-off goals", "error");
-        return;
-      }
 
-      const payload = {
-        title,
-        cadence: f.cadence,
-        metric: f.metric,
-        target_value: f.metric === "checklist" ? 1 : Number(f.target_value),
-        categories: Array.from(f.categories),
-        subcategories: Array.from(f.subcategories),
-        required_tags: parseTagList(f.tags),
-        match_text: f.match_text.trim() || null,
-        starts_on: f.starts_on,
-        ends_on: endsOn,
-      };
+      let payload;
+      if (f.isManual) {
+        const startNum = Number(f.manual_start);
+        const targetNum = Number(f.target_value);
+        if (Number.isNaN(startNum) || Number.isNaN(targetNum)) {
+          showToast("Enter valid starting and target values", "error");
+          return;
+        }
+        const existingLogs = isEdit && Array.isArray(f.manual_logs) && f.manual_logs.length > 0
+          ? f.manual_logs
+          : [{ date: f.starts_on, value: startNum }];
+        payload = {
+          title,
+          cadence: "once",
+          metric: "checklist",
+          target_value: targetNum,
+          categories: [],
+          subcategories: [],
+          required_tags: [],
+          match_text: serializeManualConfig({
+            unit: f.manual_unit,
+            start: startNum,
+            logs: existingLogs,
+          }),
+          starts_on: f.starts_on,
+          ends_on: endsOn,
+        };
+      } else {
+        if (f.metric === "checklist" && f.cadence !== "once") {
+          showToast("Checklist is only available for One-off goals", "error");
+          return;
+        }
+        payload = {
+          title,
+          cadence: f.cadence,
+          metric: f.metric,
+          target_value: f.metric === "checklist" ? 1 : Number(f.target_value),
+          categories: Array.from(f.categories),
+          subcategories: Array.from(f.subcategories),
+          required_tags: parseTagList(f.tags),
+          match_text: f.match_text.trim() || null,
+          starts_on: f.starts_on,
+          ends_on: endsOn,
+        };
+      }
 
       saveBtn.disabled = true;
       try {

@@ -2,7 +2,9 @@ import {
   SUPABASE_URL,
   SUPABASE_KEY,
   CATEGORIES,
+  GYM_EXERCISES,
   normalizeCategoryKey,
+  getEffectiveSubcategory,
   getCategoryConfig,
   getSubcategoryLabel,
 } from "./js/config.js";
@@ -58,6 +60,9 @@ const state = {
   trips: [],
   quotas: [],
 };
+
+let currentGymExercises = [];
+let refreshGymExercisesUI = null;
 
 // --- DOM refs ---
 const authView = document.getElementById("auth-view");
@@ -190,6 +195,8 @@ function refreshAutoLogDateIfStale() {
 function exitEditMode({ resetDate = false } = {}) {
   state.editingEntryId = null;
   state.editingOriginalEntry = null;
+  currentGymExercises = [];
+  refreshGymExercisesUI = null;
   logPageTitle.textContent = "Log activity";
   logSaveBtn.textContent = "Save log";
   logCancelEditBtn.classList.add("hidden");
@@ -246,6 +253,8 @@ function openLogWithPreset({
 }) {
   state.editingEntryId = null;
   state.editingOriginalEntry = null;
+  currentGymExercises = [];
+  refreshGymExercisesUI = null;
   logPageTitle.textContent = "Log activity";
   logSaveBtn.textContent = "Save log";
   logCancelEditBtn.classList.add("hidden");
@@ -256,8 +265,8 @@ function openLogWithPreset({
     refreshAutoLogDateIfStale();
   }
 
-  state.logCategory = category;
-  const catCfg = CATEGORIES[category];
+  state.logCategory = normalizeCategoryKey(category);
+  const catCfg = CATEGORIES[state.logCategory];
   const subKeys = catCfg?.subcategories ? Object.keys(catCfg.subcategories) : [];
   state.logSubcategory = subcategory || (subKeys.length > 0 ? subKeys[0] : null);
   state.logMaterialId = materialId || null;
@@ -468,6 +477,7 @@ function getEntryTitle(entry) {
   if (details.title) return details.title;
   if (details.summit) return details.summit;
   if (details.topic) return details.topic;
+  if (details.sport_name) return details.sport_name;
   if (normCat === "achievement") return "Achievement";
   return getCategoryConfig(entry.category).label;
 }
@@ -476,6 +486,24 @@ function getEntryStageTitle(entry) {
   if (!entry.stage_id) return "";
   const stage = (state.projectStages || []).find((s) => s.id === entry.stage_id);
   return stage ? stage.title : "";
+}
+
+function extractGymMaxes(exercises) {
+  const maxes = [];
+  if (!Array.isArray(exercises)) return maxes;
+  for (const ex of exercises) {
+    if (Array.isArray(ex.sets)) {
+      const flagged = ex.sets
+        .filter((s) => s.is_max && Number(s.weight_kg) > 0)
+        .map((s) => Number(s.weight_kg));
+      if (flagged.length > 0) {
+        maxes.push({ name: ex.name, weight_kg: Math.max(...flagged) });
+      }
+    } else if (ex.is_max && Number(ex.weight_kg) > 0) {
+      maxes.push({ name: ex.name, weight_kg: Number(ex.weight_kg) });
+    }
+  }
+  return maxes;
 }
 
 function getEntryMeta(entry) {
@@ -514,7 +542,16 @@ function getEntryMeta(entry) {
     if (Array.isArray(details.muscles) && details.muscles.length > 0) {
       parts.push(details.muscles.join(", "));
     }
-    if (hasVal(details.top_weight_kg)) parts.push(`Top ${details.top_weight_kg} kg`);
+
+    if (Array.isArray(details.exercises) && details.exercises.length > 0) {
+      parts.push(`${details.exercises.length} ${details.exercises.length === 1 ? "exercise" : "exercises"}`);
+      const maxes = extractGymMaxes(details.exercises);
+      if (maxes.length > 0) {
+        parts.push(maxes.map((m) => `Max ${m.name}: ${m.weight_kg} kg`).join(", "));
+      }
+    } else if (hasVal(details.top_weight_kg)) {
+      parts.push(`Top ${details.top_weight_kg} kg`);
+    }
 
     const effectiveSource = normCat === "books"
       ? (mat?.meta?.source || entry.source)
@@ -522,6 +559,17 @@ function getEntryMeta(entry) {
     if (effectiveSource) parts.push(effectiveSource);
 
     if (details.finished_book === true) parts.push("Finished");
+
+    if (details.sport_name) parts.push(details.sport_name);
+    if (hasVal(details.distance_m)) parts.push(`${details.distance_m} m`);
+    if (hasVal(details.laps)) parts.push(`${details.laps} laps`);
+    if (details.stroke) parts.push(details.stroke);
+    if (details.climb_style) parts.push(details.climb_style);
+    if (details.max_grade) parts.push(`Max ${details.max_grade}`);
+    if (hasVal(details.routes_count)) parts.push(`${details.routes_count} routes`);
+    if (details.opponent) parts.push(`vs ${details.opponent}`);
+    if (details.score) parts.push(details.score);
+    if (details.place) parts.push(details.place);
   }
 
   if (entry.trip_id) {
@@ -538,10 +586,11 @@ function createDiaryRow(entry, { showDate = false } = {}) {
   const catCfg = getCategoryConfig(entry.category);
   const titleText = getEntryTitle(entry);
   const stageTitle = getEntryStageTitle(entry);
+  const effectiveSub = getEffectiveSubcategory(entry);
   const subLabel = isAchievement
     ? ""
-    : entry.subcategory
-      ? getSubcategoryLabel(entry.category, entry.subcategory)
+    : effectiveSub
+      ? getSubcategoryLabel(entry.category, effectiveSub)
       : (titleText !== catCfg.label ? catCfg.label : "");
   const metaText = getEntryMeta(entry);
   const ratingValue = isAchievement ? null : (entry.rating ?? entry.details?.rating ?? null);
@@ -604,6 +653,42 @@ function createDiaryRow(entry, { showDate = false } = {}) {
     metaEl.className = "diary-meta";
     metaEl.textContent = metaText;
     content.appendChild(metaEl);
+  }
+
+  if (normCat === "gym" && Array.isArray(entry.details?.exercises) && entry.details.exercises.length > 0) {
+    const exList = document.createElement("div");
+    exList.className = "diary-gym-list";
+    for (const ex of entry.details.exercises) {
+      const exItem = document.createElement("div");
+      exItem.className = "diary-gym-item";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "diary-gym-name";
+      nameSpan.textContent = ex.name;
+      exItem.appendChild(nameSpan);
+
+      const setsSpan = document.createElement("span");
+      setsSpan.className = "diary-gym-sets";
+      if (Array.isArray(ex.sets) && ex.sets.length > 0) {
+        setsSpan.textContent = ex.sets
+          .map((s) => {
+            const parts = [];
+            if (hasVal(s.reps)) parts.push(`${s.reps}×`);
+            if (hasVal(s.weight_kg)) parts.push(`${s.weight_kg}kg`);
+            const base = parts.join("") || "1 set";
+            return s.is_max ? `${base} (Max)` : base;
+          })
+          .join(", ");
+      } else {
+        const parts = [];
+        if (hasVal(ex.sets)) parts.push(`${ex.sets}×`);
+        if (hasVal(ex.reps)) parts.push(`${ex.reps}`);
+        if (hasVal(ex.weight_kg)) parts.push(`@ ${ex.weight_kg}kg`);
+        setsSpan.textContent = parts.join(" ") + (ex.is_max ? " (Max)" : "");
+      }
+      exItem.appendChild(setsSpan);
+      exList.appendChild(exItem);
+    }
+    content.appendChild(exList);
   }
 
   if (entry.note && entry.note.trim()) {
@@ -767,7 +852,6 @@ function renderCalendar() {
     year: "numeric",
   });
 
-  // Dots represent actual logged entries only
   const dotsByDate = {};
   for (const entry of getFilteredEntries()) {
     const normCat = normalizeCategoryKey(entry.category);
@@ -780,7 +864,6 @@ function renderCalendar() {
   const monthStart = formatDateKey(year, monthIndex, 1);
   const monthEnd = formatDateKey(year, monthIndex, daysInMonth);
 
-  // Continuous lines for multi-day trips (up to 2 non-jumping lanes)
   const tripsByDate = {};
   let maxLanes = 0;
 
@@ -895,7 +978,6 @@ function renderDayEntries() {
     return;
   }
 
-  // Always pin Bigger Achievements at the very top of the day
   const achievements = dayEntries.filter((e) => normalizeCategoryKey(e.category) === "achievement");
   const regularEntries = dayEntries.filter((e) => normalizeCategoryKey(e.category) !== "achievement");
 
@@ -1663,6 +1745,7 @@ function renderLogCategoryPills() {
       state.logEpisodeIds = [];
       state.logStageId = null;
       state.logTripId = null;
+      currentGymExercises = [];
       renderLogCategoryPills();
       renderLogSubcategoryPills();
       renderLogDynamicFields();
@@ -1703,7 +1786,7 @@ function renderLogSubcategoryPills() {
   }
 }
 
-function appendFieldInput(parent, field, { defaultValue = "", idPrefix = "log-field" } = {}) {
+function appendFieldInput(parent, field, { defaultValue = "", idPrefix = "log-field", onChipToggle = null } = {}) {
   const wrap = document.createElement("div");
   wrap.className = "field-stack";
 
@@ -1723,7 +1806,10 @@ function appendFieldInput(parent, field, { defaultValue = "", idPrefix = "log-fi
       chipBtn.className = "chip";
       chipBtn.textContent = optText;
       chipBtn.dataset.value = optText;
-      chipBtn.addEventListener("click", () => chipBtn.classList.toggle("active"));
+      chipBtn.addEventListener("click", () => {
+        chipBtn.classList.toggle("active");
+        if (onChipToggle) onChipToggle();
+      });
       chipsDiv.appendChild(chipBtn);
     }
     wrap.appendChild(chipsDiv);
@@ -1781,15 +1867,270 @@ function subLabelForFinish(sub) {
   return sub === "audiobook" ? "Finish audiobook" : "Finish book";
 }
 
+function getSelectedMuscleGroups() {
+  const chipsDiv = logDynamicFields.querySelector('.wrap-chips[data-key="muscles"]');
+  if (!chipsDiv) return [];
+  return Array.from(chipsDiv.querySelectorAll(".chip.active"), (c) => c.dataset.value);
+}
+
+function findExerciseGroup(name) {
+  for (const [grp, names] of Object.entries(GYM_EXERCISES)) {
+    if (names.includes(name)) return grp;
+  }
+  return "";
+}
+
+function normalizeGymExercises(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList.map((ex) => {
+    const group = ex.group || findExerciseGroup(ex.name);
+    if (Array.isArray(ex.sets)) {
+      return {
+        group,
+        name: ex.name,
+        sets: ex.sets.map((s) => ({
+          reps: s.reps ?? null,
+          weight_kg: s.weight_kg ?? null,
+          is_max: Boolean(s.is_max),
+        })),
+      };
+    }
+    // Backward compatibility with flat exercise format
+    const count = Math.max(1, Number(ex.sets) || 1);
+    const sets = [];
+    for (let i = 0; i < count; i++) {
+      sets.push({
+        reps: ex.reps ?? null,
+        weight_kg: ex.weight_kg ?? null,
+        is_max: Boolean(ex.is_max) && i === count - 1,
+      });
+    }
+    return { group, name: ex.name, sets };
+  });
+}
+
+function renderGymExercisesEditor(parent, initialList = []) {
+  currentGymExercises = normalizeGymExercises(initialList);
+
+  const wrap = document.createElement("div");
+  wrap.className = "field-stack";
+
+  const head = document.createElement("div");
+  head.className = "rating-header";
+  const lbl = document.createElement("span");
+  lbl.className = "field-label";
+  lbl.textContent = "Exercises (optional)";
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "text-pill";
+  addBtn.textContent = "+ Add exercise";
+  head.appendChild(lbl);
+  head.appendChild(addBtn);
+  wrap.appendChild(head);
+
+  const listEl = document.createElement("div");
+  listEl.className = "gym-ex-list";
+  wrap.appendChild(listEl);
+
+  const renderRows = () => {
+    const activeGroups = getSelectedMuscleGroups();
+    const hasGroups = activeGroups.length > 0;
+    addBtn.disabled = !hasGroups;
+    addBtn.classList.toggle("hidden", !hasGroups);
+
+    listEl.innerHTML = "";
+    if (!hasGroups && currentGymExercises.length === 0) {
+      const hint = document.createElement("span");
+      hint.className = "field-hint";
+      hint.textContent = "Select muscle groups above to add exercises for those muscles.";
+      listEl.appendChild(hint);
+      return;
+    }
+
+    if (currentGymExercises.length === 0) {
+      const hint = document.createElement("span");
+      hint.className = "field-hint";
+      hint.textContent = `Tap + Add exercise to log sets, reps, weight & Maxes (${activeGroups.join(", ")}).`;
+      listEl.appendChild(hint);
+      return;
+    }
+
+    currentGymExercises.forEach((ex, exIdx) => {
+      const row = document.createElement("div");
+      row.className = "gym-ex-row";
+
+      const top = document.createElement("div");
+      top.className = "gym-ex-top";
+
+      const sel = document.createElement("select");
+      sel.className = "bare-select compact-select";
+
+      const groupsToShow = activeGroups.length > 0 ? [...activeGroups] : Object.keys(GYM_EXERCISES);
+      if (ex.group && !groupsToShow.includes(ex.group) && GYM_EXERCISES[ex.group]) {
+        groupsToShow.unshift(ex.group);
+      }
+
+      for (const grp of groupsToShow) {
+        const names = GYM_EXERCISES[grp] || [];
+        const og = document.createElement("optgroup");
+        og.label = grp;
+        for (const n of names) {
+          const o = document.createElement("option");
+          o.value = n;
+          o.textContent = n;
+          if (ex.name === n) o.selected = true;
+          og.appendChild(o);
+        }
+        sel.appendChild(og);
+      }
+
+      sel.addEventListener("change", () => {
+        ex.name = sel.value;
+        ex.group = findExerciseGroup(ex.name);
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "trash-btn";
+      delBtn.setAttribute("aria-label", "Remove exercise");
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", () => {
+        currentGymExercises.splice(exIdx, 1);
+        renderRows();
+      });
+
+      top.appendChild(sel);
+      top.appendChild(delBtn);
+      row.appendChild(top);
+
+      // Per-set list
+      const setsList = document.createElement("div");
+      setsList.className = "gym-sets-list";
+
+      if (!Array.isArray(ex.sets) || ex.sets.length === 0) {
+        ex.sets = [{ reps: 10, weight_kg: null, is_max: false }];
+      }
+
+      ex.sets.forEach((setObj, setIdx) => {
+        const sRow = document.createElement("div");
+        sRow.className = "gym-set-row";
+
+        const badge = document.createElement("span");
+        badge.className = "gym-set-num";
+        badge.textContent = `#${setIdx + 1}`;
+        sRow.appendChild(badge);
+
+        const repsIn = document.createElement("input");
+        repsIn.type = "number";
+        repsIn.className = "bare-input compact-input";
+        repsIn.placeholder = "Reps";
+        repsIn.min = "1";
+        repsIn.step = "1";
+        repsIn.inputMode = "numeric";
+        repsIn.value = setObj.reps !== null && setObj.reps !== undefined ? String(setObj.reps) : "";
+        repsIn.addEventListener("input", () => {
+          setObj.reps = repsIn.value === "" ? null : Number(repsIn.value);
+        });
+        sRow.appendChild(repsIn);
+
+        const kgIn = document.createElement("input");
+        kgIn.type = "number";
+        kgIn.className = "bare-input compact-input";
+        kgIn.placeholder = "kg";
+        kgIn.min = "0";
+        kgIn.step = "0.5";
+        kgIn.inputMode = "decimal";
+        kgIn.value = setObj.weight_kg !== null && setObj.weight_kg !== undefined ? String(setObj.weight_kg) : "";
+        kgIn.addEventListener("input", () => {
+          setObj.weight_kg = kgIn.value === "" ? null : Number(kgIn.value);
+        });
+        sRow.appendChild(kgIn);
+
+        const maxLbl = document.createElement("label");
+        maxLbl.className = "gym-max-toggle" + (setObj.is_max ? " active" : "");
+        const maxCb = document.createElement("input");
+        maxCb.type = "checkbox";
+        maxCb.checked = Boolean(setObj.is_max);
+        maxCb.addEventListener("change", () => {
+          setObj.is_max = maxCb.checked;
+          maxLbl.classList.toggle("active", setObj.is_max);
+        });
+        maxLbl.appendChild(maxCb);
+        maxLbl.appendChild(document.createTextNode("Max"));
+        sRow.appendChild(maxLbl);
+
+        const rmSetBtn = document.createElement("button");
+        rmSetBtn.type = "button";
+        rmSetBtn.className = "gym-set-del";
+        rmSetBtn.setAttribute("aria-label", "Remove set");
+        rmSetBtn.textContent = "×";
+        rmSetBtn.disabled = ex.sets.length <= 1;
+        rmSetBtn.addEventListener("click", () => {
+          if (ex.sets.length <= 1) return;
+          ex.sets.splice(setIdx, 1);
+          renderRows();
+        });
+        sRow.appendChild(rmSetBtn);
+
+        setsList.appendChild(sRow);
+      });
+
+      row.appendChild(setsList);
+
+      const addSetBtn = document.createElement("button");
+      addSetBtn.type = "button";
+      addSetBtn.className = "gym-add-set-btn";
+      addSetBtn.textContent = "+ Add set";
+      addSetBtn.addEventListener("click", () => {
+        const last = ex.sets[ex.sets.length - 1] || { reps: 10, weight_kg: null };
+        ex.sets.push({
+          reps: last.reps ?? 10,
+          weight_kg: last.weight_kg ?? null,
+          is_max: false,
+        });
+        renderRows();
+      });
+      row.appendChild(addSetBtn);
+
+      listEl.appendChild(row);
+    });
+  };
+
+  addBtn.addEventListener("click", () => {
+    const activeGroups = getSelectedMuscleGroups();
+    if (activeGroups.length === 0) return;
+    const grp = activeGroups[0];
+    const firstEx = (GYM_EXERCISES[grp] || [])[0];
+    if (!firstEx) return;
+    currentGymExercises.push({
+      group: grp,
+      name: firstEx,
+      sets: [{ reps: 10, weight_kg: null, is_max: false }],
+    });
+    renderRows();
+  });
+
+  refreshGymExercisesUI = renderRows;
+  renderRows();
+  parent.appendChild(wrap);
+}
+
 function renderDynamicFieldsInner() {
+  refreshGymExercisesUI = null;
   const catCfg = CATEGORIES[state.logCategory];
   const cfg = getActiveLogConfig();
   const sources = cfg.sources || [];
 
-  // 1. Non-material categories (Gym, Running, Hiking, Yoga, Language, Bigger Achievements)
+  // 1. Non-material categories
   if (!catCfg.hasMaterials) {
     for (const field of cfg.fields || []) {
-      appendFieldInput(logDynamicFields, field);
+      const isGymMuscles = state.logCategory === "gym" && field.key === "muscles";
+      appendFieldInput(logDynamicFields, field, {
+        onChipToggle: isGymMuscles ? () => refreshGymExercisesUI?.() : null,
+      });
+      if (isGymMuscles) {
+        renderGymExercisesEditor(logDynamicFields, state.editingOriginalEntry?.details?.exercises || []);
+      }
     }
     if (state.logCategory === "hiking") {
       renderTripSelector(logDynamicFields);
@@ -1797,7 +2138,7 @@ function renderDynamicFieldsInner() {
     return;
   }
 
-  // 2. Travel -> Trip quick-switch banner right above museum picker
+  // 2. Travel -> Trip quick-switch banner
   if (state.logCategory === "travel") {
     const tripBanner = document.createElement("div");
     tripBanner.className = "trip-action-banner";
@@ -1817,7 +2158,7 @@ function renderDynamicFieldsInner() {
     logDynamicFields.appendChild(tripBanner);
   }
 
-  // 3. Material picker for Books, Film, Projects, Travel (Museums)
+  // 3. Material picker
   const matching = getMatchingMaterials();
   const pickerWrap = document.createElement("div");
   pickerWrap.className = "field-stack";
@@ -1889,7 +2230,6 @@ function renderDynamicFieldsInner() {
   pickerWrap.appendChild(matSelect);
   logDynamicFields.appendChild(pickerWrap);
 
-  // Manual fallback when no library item selected
   if (!selectedMat) {
     if (state.logCategory === "travel") {
       renderTripSelector(logDynamicFields);
@@ -2380,6 +2720,21 @@ function collectLogDetails() {
       details[input.dataset.key] = input.type === "number" ? Number(val) : val;
     }
   }
+  if (state.logCategory === "gym") {
+    if (Array.isArray(currentGymExercises) && currentGymExercises.length > 0) {
+      details.exercises = currentGymExercises.map((ex) => ({
+        group: ex.group || findExerciseGroup(ex.name),
+        name: ex.name,
+        sets: (ex.sets || []).map((s) => ({
+          reps: s.reps ?? null,
+          weight_kg: s.weight_kg ?? null,
+          is_max: Boolean(s.is_max),
+        })),
+      }));
+    } else if (state.editingEntryId && hasVal(state.editingOriginalEntry?.details?.top_weight_kg)) {
+      details.top_weight_kg = Number(state.editingOriginalEntry.details.top_weight_kg);
+    }
+  }
   return details;
 }
 
@@ -2445,8 +2800,9 @@ function startEditEntry(entry) {
   logDateInput.value = entry.entry_date;
   state.logCategory = normCat;
   const subKeys = catCfg.subcategories ? Object.keys(catCfg.subcategories) : [];
-  state.logSubcategory = entry.subcategory && subKeys.includes(entry.subcategory)
-    ? entry.subcategory
+  const rawSub = getEffectiveSubcategory(entry);
+  state.logSubcategory = rawSub && subKeys.includes(rawSub)
+    ? rawSub
     : (subKeys.length > 0 ? subKeys[0] : null);
   state.logMaterialId = entry.material_id || null;
   state.logSeasonId = entry.season_id || null;
@@ -2465,12 +2821,14 @@ function startEditEntry(entry) {
   renderLogSubcategoryPills();
   renderLogDynamicFields();
 
-  // Hydrate rendered fields from saved entry details
   for (const chipsDiv of logDynamicFields.querySelectorAll(".wrap-chips[data-key]")) {
     const vals = Array.isArray(d[chipsDiv.dataset.key]) ? d[chipsDiv.dataset.key] : [];
     for (const chip of chipsDiv.querySelectorAll(".chip")) {
       chip.classList.toggle("active", vals.includes(chip.dataset.value));
     }
+  }
+  if (normCat === "gym") {
+    refreshGymExercisesUI?.();
   }
   for (const input of logDynamicFields.querySelectorAll("input[data-key]")) {
     const val = d[input.dataset.key];

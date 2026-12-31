@@ -46,6 +46,13 @@ function formatDateRange(startedAt, completedAt) {
   return "";
 }
 
+function formatCommunityRating(val) {
+  if (val === null || val === undefined || val === "") return "";
+  const num = Number(val);
+  if (Number.isNaN(num)) return "";
+  return Number.isInteger(num) ? String(num) : String(Math.round(num * 100) / 100);
+}
+
 export function formatPLN(amount) {
   const num = Math.round((Number(amount) || 0) * 100) / 100;
   const formatted = Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/\.00$/, "");
@@ -158,6 +165,7 @@ export function computeMaterialProgress(mat, state) {
   let pct = null;
   let watchedIds = new Set();
   let totalEps = 0;
+  let seriesTotalEpMin = 0;
   let totalSpent = 0;
 
   if (mat.subcategory === "book" && totalPages > 0) {
@@ -167,6 +175,7 @@ export function computeMaterialProgress(mat, state) {
   } else if (mat.subcategory === "series") {
     const eps = state.episodes.filter((ep) => ep.material_id === mat.id);
     totalEps = eps.length;
+    seriesTotalEpMin = eps.reduce((sum, ep) => sum + (Number(ep.duration_min) || 0), 0);
     watchedIds = new Set(logs.filter((e) => e.episode_id).map((e) => e.episode_id));
     if (totalEps > 0) {
       pct = Math.min(100, Math.round((watchedIds.size / totalEps) * 100));
@@ -183,6 +192,7 @@ export function computeMaterialProgress(mat, state) {
     totalPages,
     totalDur,
     runtimeMin,
+    seriesTotalEpMin,
     avgRating,
     watchedIds,
     watchedCount: watchedIds.size,
@@ -190,6 +200,14 @@ export function computeMaterialProgress(mat, state) {
     totalSpent,
     pct,
   };
+}
+
+function getMaterialLengthForSort(mat, stats) {
+  if (mat.subcategory === "book") return stats.totalPages || stats.pagesRead || 0;
+  if (mat.subcategory === "audiobook") return stats.totalDur || stats.totalMin || 0;
+  if (mat.subcategory === "movie" || mat.subcategory === "short_film") return stats.runtimeMin || stats.totalMin || 0;
+  if (mat.subcategory === "series") return stats.seriesTotalEpMin || stats.totalMin || 0;
+  return stats.totalMin || 0;
 }
 
 function parseTags(raw) {
@@ -212,8 +230,12 @@ function formatMuseumAddress(meta) {
 }
 
 function getCreatorLabel(category, subcategory) {
-  if (category === "books") return "Author (optional)";
-  if (category === "film") return subcategory === "series" ? "Creator / showrunner (optional)" : "Director (optional)";
+  if (category === "books") return "Author(s) (optional, comma-separated)";
+  if (category === "film") {
+    return subcategory === "series"
+      ? "Creator(s) / showrunner(s) (optional)"
+      : "Director(s) (optional, comma-separated)";
+  }
   return "Stack / context (optional)";
 }
 
@@ -345,8 +367,10 @@ export function initLibrary({
   const libState = {
     mode: "list", // "list" | "form" | "series" | "project" | "stage_form" | "trip_form" | "trip_detail"
     catFilter: "all",
+    filmSubFilter: "all", // "all" | "movie" | "short_film" | "series"
     travelSubFilter: "all", // "all" | "trips" | "museums"
     statusFilter: "all",
+    sortBy: "default", // "default" | "length_desc" | "length_asc" | "my_rating_desc" | "my_rating_asc" | "comm_rating_desc" | "comm_rating_asc" | "title_asc"
     search: "",
     editingMaterialId: null,
     editingTripId: null,
@@ -354,6 +378,7 @@ export function initLibrary({
     formSubcategory: "book",
     formStatus: "active",
     formCompletedAt: "",
+    formDroppedAt: "",
     activeSeriesId: null,
     activeProjectId: null,
     activeTripId: null,
@@ -381,9 +406,14 @@ export function initLibrary({
     libState.editingMaterialId = null;
     const defaultCat = libState.catFilter === "all" ? "books" : libState.catFilter;
     libState.formCategory = defaultCat;
-    libState.formSubcategory = Object.keys(CATEGORIES[defaultCat].subcategories)[0];
+    if (defaultCat === "film" && libState.filmSubFilter !== "all") {
+      libState.formSubcategory = libState.filmSubFilter;
+    } else {
+      libState.formSubcategory = Object.keys(CATEGORIES[defaultCat].subcategories)[0];
+    }
     libState.formStatus = defaultCat === "travel" ? "planned" : "active";
     libState.formCompletedAt = "";
+    libState.formDroppedAt = "";
     render();
     window.scrollTo({ top: 0 });
   }
@@ -395,6 +425,7 @@ export function initLibrary({
     libState.formSubcategory = mat.subcategory;
     libState.formStatus = mat.status;
     libState.formCompletedAt = mat.completed_at || "";
+    libState.formDroppedAt = mat.meta?.dropped_at || "";
     render();
     window.scrollTo({ top: 0 });
   }
@@ -461,8 +492,11 @@ export function initLibrary({
   function getFilteredMaterials() {
     if (libState.catFilter === "travel" && libState.travelSubFilter === "trips") return [];
     const query = libState.search.trim().toLowerCase();
-    return state.materials.filter((mat) => {
+    const filtered = state.materials.filter((mat) => {
       if (libState.catFilter !== "all" && mat.category !== libState.catFilter) return false;
+      if (libState.catFilter === "film" && libState.filmSubFilter !== "all" && mat.subcategory !== libState.filmSubFilter) {
+        return false;
+      }
       if (libState.statusFilter !== "all" && mat.status !== libState.statusFilter) return false;
       if (query) {
         const hay = [
@@ -479,6 +513,60 @@ export function initLibrary({
       }
       return true;
     });
+
+    if (libState.sortBy === "default" || (libState.catFilter !== "books" && libState.catFilter !== "film")) {
+      return filtered;
+    }
+
+    const decorated = filtered.map((mat) => {
+      const stats = computeMaterialProgress(mat, state);
+      const len = getMaterialLengthForSort(mat, stats);
+      const myR = stats.avgRating;
+      const commRaw = mat.meta?.community_rating;
+      const commR = commRaw !== undefined && commRaw !== null && commRaw !== "" && !Number.isNaN(Number(commRaw))
+        ? Number(commRaw)
+        : null;
+      return { mat, len, myR, commR };
+    });
+
+    decorated.sort((a, b) => {
+      if (libState.sortBy === "length_desc") {
+        const av = a.len > 0 ? a.len : -Infinity;
+        const bv = b.len > 0 ? b.len : -Infinity;
+        return bv - av || a.mat.title.localeCompare(b.mat.title);
+      }
+      if (libState.sortBy === "length_asc") {
+        const av = a.len > 0 ? a.len : Infinity;
+        const bv = b.len > 0 ? b.len : Infinity;
+        return av - bv || a.mat.title.localeCompare(b.mat.title);
+      }
+      if (libState.sortBy === "my_rating_desc") {
+        const av = a.myR !== null ? a.myR : -Infinity;
+        const bv = b.myR !== null ? b.myR : -Infinity;
+        return bv - av || a.mat.title.localeCompare(b.mat.title);
+      }
+      if (libState.sortBy === "my_rating_asc") {
+        const av = a.myR !== null ? a.myR : Infinity;
+        const bv = b.myR !== null ? b.myR : Infinity;
+        return av - bv || a.mat.title.localeCompare(b.mat.title);
+      }
+      if (libState.sortBy === "comm_rating_desc") {
+        const av = a.commR !== null ? a.commR : -Infinity;
+        const bv = b.commR !== null ? b.commR : -Infinity;
+        return bv - av || a.mat.title.localeCompare(b.mat.title);
+      }
+      if (libState.sortBy === "comm_rating_asc") {
+        const av = a.commR !== null ? a.commR : Infinity;
+        const bv = b.commR !== null ? b.commR : Infinity;
+        return av - bv || a.mat.title.localeCompare(b.mat.title);
+      }
+      if (libState.sortBy === "title_asc") {
+        return a.mat.title.localeCompare(b.mat.title);
+      }
+      return 0;
+    });
+
+    return decorated.map((d) => d.mat);
   }
 
   function createTripCard(trip) {
@@ -670,6 +758,13 @@ export function initLibrary({
         }
       }
 
+      if (mat.status === "dropped" && mat.meta?.dropped_at) {
+        const dropEl = document.createElement("div");
+        dropEl.className = "lib-card-creator";
+        dropEl.textContent = `Dropped ${formatNiceDate(mat.meta.dropped_at)}`;
+        titleWrap.appendChild(dropEl);
+      }
+
       top.appendChild(titleWrap);
 
       const statusBadge = document.createElement("span");
@@ -683,6 +778,8 @@ export function initLibrary({
 
       // Progress line
       const progParts = [];
+      const commRatingText = formatCommunityRating(mat.meta?.community_rating);
+
       if (mat.subcategory === "book") {
         if (mat.meta?.source) progParts.push(mat.meta.source);
         if (stats.totalPages > 0) {
@@ -691,6 +788,8 @@ export function initLibrary({
           progParts.push(`${stats.pagesRead} pages`);
         }
         if (stats.totalMin > 0) progParts.push(formatDuration(stats.totalMin));
+        if (stats.avgRating !== null) progParts.push(`★ ${formatRating(stats.avgRating)}`);
+        if (commRatingText) progParts.push(`Community ${commRatingText}`);
       } else if (mat.subcategory === "audiobook") {
         if (mat.meta?.source) progParts.push(mat.meta.source);
         if (stats.totalDur > 0) {
@@ -700,10 +799,13 @@ export function initLibrary({
         } else {
           progParts.push("Not started");
         }
+        if (stats.avgRating !== null) progParts.push(`★ ${formatRating(stats.avgRating)}`);
+        if (commRatingText) progParts.push(`Community ${commRatingText}`);
       } else if (mat.subcategory === "movie" || mat.subcategory === "short_film") {
         if (stats.runtimeMin > 0) progParts.push(`${stats.runtimeMin} min`);
         if (stats.logs.length > 0) progParts.push(`Logged ${stats.logs.length}×`);
         if (stats.avgRating !== null) progParts.push(`★ ${formatRating(stats.avgRating)}`);
+        if (commRatingText) progParts.push(`Community ${commRatingText}`);
       } else if (mat.subcategory === "series") {
         if (stats.totalEps > 0) {
           progParts.push(`${stats.watchedCount} / ${stats.totalEps} ep (${stats.pct}%)`);
@@ -711,6 +813,8 @@ export function initLibrary({
           progParts.push("No episodes yet");
         }
         if (stats.totalMin > 0) progParts.push(formatDuration(stats.totalMin));
+        if (stats.avgRating !== null) progParts.push(`★ ${formatRating(stats.avgRating)}`);
+        if (commRatingText) progParts.push(`Community ${commRatingText}`);
       } else if (mat.subcategory === "project") {
         if (stats.logs.length > 0) {
           progParts.push(`${stats.logs.length} ${stats.logs.length === 1 ? "session" : "sessions"}`);
@@ -840,11 +944,35 @@ export function initLibrary({
       btn.addEventListener("click", () => {
         libState.catFilter = key;
         if (key !== "travel") libState.travelSubFilter = "all";
+        if (key !== "film") libState.filmSubFilter = "all";
+        if (key !== "books" && key !== "film") libState.sortBy = "default";
         renderList();
       });
       catRow.appendChild(btn);
     }
     root.appendChild(catRow);
+
+    if (libState.catFilter === "film") {
+      const fSubRow = document.createElement("div");
+      fSubRow.className = "wrap-chips lib-filter-row";
+      for (const [sk, sl] of [
+        ["all", "All Film"],
+        ["movie", "Movie"],
+        ["short_film", "Short film"],
+        ["series", "Series"],
+      ]) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip chip-sm" + (libState.filmSubFilter === sk ? " active" : "");
+        btn.textContent = sl;
+        btn.addEventListener("click", () => {
+          libState.filmSubFilter = sk;
+          renderList();
+        });
+        fSubRow.appendChild(btn);
+      }
+      root.appendChild(fSubRow);
+    }
 
     if (libState.catFilter === "travel") {
       const tSubRow = document.createElement("div");
@@ -888,6 +1016,41 @@ export function initLibrary({
       : "Search title, creator, city, year or tag...";
     searchInput.value = libState.search;
     root.appendChild(searchInput);
+
+    if (libState.catFilter === "books" || libState.catFilter === "film") {
+      const sortBar = document.createElement("div");
+      sortBar.className = "surface-card st-filter-bar";
+      const sortRow = document.createElement("div");
+      sortRow.className = "st-sort-row";
+      sortRow.innerHTML = `<label class="field-label" for="lib-sort-select">Sort by</label>`;
+      const sortSel = document.createElement("select");
+      sortSel.id = "lib-sort-select";
+      sortSel.className = "bare-select compact-select";
+      const sortOptions = [
+        ["default", "Recently added"],
+        ["length_desc", "Longest → shortest"],
+        ["length_asc", "Shortest → longest"],
+        ["my_rating_desc", "My rating: highest → lowest"],
+        ["my_rating_asc", "My rating: lowest → highest"],
+        ["comm_rating_desc", "Community rating: highest → lowest"],
+        ["comm_rating_asc", "Community rating: lowest → highest"],
+        ["title_asc", "Title A–Z"],
+      ];
+      for (const [k, l] of sortOptions) {
+        const o = document.createElement("option");
+        o.value = k;
+        o.textContent = l;
+        if (libState.sortBy === k) o.selected = true;
+        sortSel.appendChild(o);
+      }
+      sortSel.addEventListener("change", () => {
+        libState.sortBy = sortSel.value;
+        renderListItems(itemsContainer);
+      });
+      sortRow.appendChild(sortSel);
+      sortBar.appendChild(sortRow);
+      root.appendChild(sortBar);
+    }
 
     const itemsContainer = document.createElement("div");
     itemsContainer.className = "lib-list";
@@ -1069,9 +1232,9 @@ export function initLibrary({
       creatorInput.className = "bare-input";
       creatorInput.value = editingMat?.creator || "";
       creatorInput.placeholder = libState.formCategory === "books"
-        ? "e.g. Paweł Reszka"
+        ? "e.g. Paweł Reszka (or multiple separated by commas)"
         : libState.formCategory === "film"
-          ? "e.g. Vince Gilligan"
+          ? (libState.formSubcategory === "series" ? "e.g. Vince Gilligan, Peter Gould" : "e.g. Joel Coen, Ethan Coen")
           : "e.g. Altium, STM32, C++";
       creatorWrap.appendChild(creatorLbl);
       creatorWrap.appendChild(creatorInput);
@@ -1205,15 +1368,19 @@ export function initLibrary({
       card.appendChild(hint);
     }
 
-    // Release year for Books & Film
+    // Release year & Community rating for Books & Film
     let releaseYearInput = null;
+    let communityRatingInput = null;
     if (libState.formCategory === "books" || libState.formCategory === "film") {
+      const ycRow = document.createElement("div");
+      ycRow.className = "two-col";
+
       const yWrap = document.createElement("div");
       yWrap.className = "field-stack";
       const yLbl = document.createElement("label");
       yLbl.className = "field-label";
       yLbl.htmlFor = "mat-release-year";
-      yLbl.textContent = "Release year (optional)";
+      yLbl.textContent = "Release year (opt.)";
       releaseYearInput = document.createElement("input");
       releaseYearInput.id = "mat-release-year";
       releaseYearInput.type = "number";
@@ -1225,7 +1392,29 @@ export function initLibrary({
       releaseYearInput.value = editingMat?.meta?.release_year ?? "";
       yWrap.appendChild(yLbl);
       yWrap.appendChild(releaseYearInput);
-      card.appendChild(yWrap);
+
+      const crWrap = document.createElement("div");
+      crWrap.className = "field-stack";
+      const crLbl = document.createElement("label");
+      crLbl.className = "field-label";
+      crLbl.htmlFor = "mat-comm-rating";
+      crLbl.textContent = libState.formCategory === "books" ? "Community (Lubimyczytać)" : "Community (Letterboxd)";
+      communityRatingInput = document.createElement("input");
+      communityRatingInput.id = "mat-comm-rating";
+      communityRatingInput.type = "number";
+      communityRatingInput.className = "bare-input";
+      communityRatingInput.min = "0";
+      communityRatingInput.max = "10";
+      communityRatingInput.step = "0.01";
+      communityRatingInput.inputMode = "decimal";
+      communityRatingInput.placeholder = libState.formCategory === "books" ? "e.g. 7.8" : "e.g. 4.2";
+      communityRatingInput.value = editingMat?.meta?.community_rating ?? "";
+      crWrap.appendChild(crLbl);
+      crWrap.appendChild(communityRatingInput);
+
+      ycRow.appendChild(yWrap);
+      ycRow.appendChild(crWrap);
+      card.appendChild(ycRow);
     }
 
     // Source for Books
@@ -1363,6 +1552,8 @@ export function initLibrary({
     // Status pills
     let completedDateWrap = null;
     let completedDateInput = null;
+    let droppedDateWrap = null;
+    let droppedDateInput = null;
 
     const statusWrap = document.createElement("div");
     statusWrap.className = "field-stack";
@@ -1386,6 +1577,13 @@ export function initLibrary({
           completedDateWrap.classList.toggle("hidden", !isDone);
           if (isDone && !completedDateInput.value) {
             completedDateInput.value = libState.formCompletedAt || getTodayLocal();
+          }
+        }
+        if (droppedDateWrap && droppedDateInput) {
+          const isDrop = sKey === "dropped";
+          droppedDateWrap.classList.toggle("hidden", !isDrop);
+          if (isDrop && !droppedDateInput.value) {
+            droppedDateInput.value = libState.formDroppedAt || getTodayLocal();
           }
         }
       });
@@ -1413,6 +1611,24 @@ export function initLibrary({
       completedDateWrap.appendChild(cdLbl);
       completedDateWrap.appendChild(completedDateInput);
       card.appendChild(completedDateWrap);
+
+      droppedDateWrap = document.createElement("div");
+      droppedDateWrap.className = "field-stack" + (libState.formStatus === "dropped" ? "" : " hidden");
+      const ddLbl = document.createElement("label");
+      ddLbl.className = "field-label";
+      ddLbl.htmlFor = "mat-dropped-at";
+      ddLbl.textContent = "Dropped date";
+      droppedDateInput = document.createElement("input");
+      droppedDateInput.id = "mat-dropped-at";
+      droppedDateInput.type = "date";
+      droppedDateInput.className = "bare-input";
+      droppedDateInput.value = libState.formDroppedAt || (libState.formStatus === "dropped" ? getTodayLocal() : "");
+      droppedDateInput.addEventListener("change", () => {
+        libState.formDroppedAt = droppedDateInput.value;
+      });
+      droppedDateWrap.appendChild(ddLbl);
+      droppedDateWrap.appendChild(droppedDateInput);
+      card.appendChild(droppedDateWrap);
     }
 
     // Tags
@@ -1507,6 +1723,20 @@ export function initLibrary({
         }
       }
 
+      if (communityRatingInput) {
+        const crRaw = communityRatingInput.value.trim();
+        if (crRaw === "") {
+          delete meta.community_rating;
+        } else {
+          const crNum = Number(crRaw);
+          if (Number.isNaN(crNum) || crNum < 0 || crNum > 10) {
+            showToast("Community rating must be between 0 and 10", "error");
+            return;
+          }
+          meta.community_rating = Math.round(crNum * 100) / 100;
+        }
+      }
+
       if (bookSourceSelect) {
         const src = bookSourceSelect.value;
         if (src) meta.source = src;
@@ -1530,6 +1760,11 @@ export function initLibrary({
         completedAt = libState.formStatus === "completed"
           ? (completedDateInput?.value || editingMat?.completed_at || getTodayLocal())
           : null;
+        if (libState.formStatus === "dropped") {
+          meta.dropped_at = droppedDateInput?.value || editingMat?.meta?.dropped_at || getTodayLocal();
+        } else {
+          delete meta.dropped_at;
+        }
       }
 
       const payload = {
@@ -1637,6 +1872,7 @@ export function initLibrary({
         libState.formSubcategory = "museum";
         libState.formStatus = "planned";
         libState.formCompletedAt = "";
+        libState.formDroppedAt = "";
         renderForm();
       });
 
@@ -1647,7 +1883,6 @@ export function initLibrary({
       form.appendChild(subGroup);
     }
 
-    // Basic info & dates card
     const mainCard = document.createElement("div");
     mainCard.className = "surface-card form-surface";
 
@@ -1706,7 +1941,6 @@ export function initLibrary({
     });
     mainCard.appendChild(citiesEditor.el);
 
-    // Transport modes
     const trWrap = document.createElement("div");
     trWrap.className = "field-stack";
     const trLbl = document.createElement("span");
@@ -1729,7 +1963,6 @@ export function initLibrary({
       trChips.appendChild(b);
     }
 
-    // Preserve any custom transport labels from earlier edits
     const customTransports = Array.from(selectedTransports).filter((m) => !TRANSPORT_PRESETS.includes(m));
     const customTrIn = document.createElement("input");
     customTrIn.type = "text";
@@ -1744,7 +1977,6 @@ export function initLibrary({
 
     form.appendChild(mainCard);
 
-    // Expenses card (PLN)
     const expCard = document.createElement("div");
     expCard.className = "surface-card form-surface";
     const expHead = document.createElement("span");
@@ -1782,7 +2014,6 @@ export function initLibrary({
     expCard.appendChild(expGrid);
     form.appendChild(expCard);
 
-    // Notes card
     const noteCard = document.createElement("div");
     noteCard.className = "surface-card form-surface";
     const nLbl = document.createElement("label");
@@ -2013,7 +2244,6 @@ export function initLibrary({
     backBtn.addEventListener("click", openList);
     root.appendChild(backBtn);
 
-    // Hero card
     const hero = document.createElement("div");
     hero.className = "surface-card series-hero";
 
@@ -2071,7 +2301,6 @@ export function initLibrary({
 
     root.appendChild(hero);
 
-    // Quick Stats grid for this trip
     const statsSec = document.createElement("div");
     statsSec.className = "section-block";
     const statsLbl = document.createElement("span");
@@ -2103,7 +2332,6 @@ export function initLibrary({
     statsSec.appendChild(grid);
     root.appendChild(statsSec);
 
-    // Countries & Cities card
     if (tStats.countries.length > 0 || tStats.cities.length > 0) {
       const placeSec = document.createElement("div");
       placeSec.className = "section-block";
@@ -2152,7 +2380,6 @@ export function initLibrary({
       root.appendChild(placeSec);
     }
 
-    // Expense breakdown card
     if (tStats.breakdown.length > 0) {
       const expSec = document.createElement("div");
       expSec.className = "section-block";
@@ -2195,7 +2422,6 @@ export function initLibrary({
       root.appendChild(expSec);
     }
 
-    // Notes
     if (trip.note && trip.note.trim()) {
       const nSec = document.createElement("div");
       nSec.className = "section-block";
@@ -2213,7 +2439,6 @@ export function initLibrary({
       root.appendChild(nSec);
     }
 
-    // Linked museums
     if (tStats.linkedMuseums.length > 0) {
       const mSec = document.createElement("div");
       mSec.className = "section-block";
@@ -2237,7 +2462,6 @@ export function initLibrary({
       root.appendChild(mSec);
     }
 
-    // Linked hikes
     if (tStats.linkedHikes.length > 0) {
       const hSec = document.createElement("div");
       hSec.className = "section-block";
@@ -2287,6 +2511,30 @@ export function initLibrary({
     return { season: data, created: true };
   }
 
+  async function saveEpisodeCredits(mat, episodeId, { director, writer }) {
+    const cleanDir = String(director || "").trim();
+    const cleanWr = String(writer || "").trim();
+    const nextMeta = { ...(mat.meta || {}) };
+    const nextCredits = { ...(nextMeta.episode_credits || {}) };
+
+    if (!cleanDir && !cleanWr) {
+      delete nextCredits[episodeId];
+    } else {
+      nextCredits[episodeId] = {};
+      if (cleanDir) nextCredits[episodeId].director = cleanDir;
+      if (cleanWr) nextCredits[episodeId].writer = cleanWr;
+    }
+
+    if (Object.keys(nextCredits).length > 0) {
+      nextMeta.episode_credits = nextCredits;
+    } else {
+      delete nextMeta.episode_credits;
+    }
+
+    const { error } = await sb.from("materials").update({ meta: nextMeta }).eq("id", mat.id);
+    if (error) throw error;
+  }
+
   function renderSeriesDetail() {
     const mat = state.materials.find((m) => m.id === libState.activeSeriesId);
     if (!mat) {
@@ -2295,6 +2543,7 @@ export function initLibrary({
     }
 
     const stats = computeMaterialProgress(mat, state);
+    const epCreditsMap = mat.meta?.episode_credits || {};
     const seasons = state.seasons
       .filter((s) => s.material_id === mat.id)
       .sort((a, b) => a.season_number - b.season_number);
@@ -2324,6 +2573,9 @@ export function initLibrary({
     const heroCreatorBits = [];
     if (mat.creator) heroCreatorBits.push(mat.creator);
     if (mat.meta?.release_year) heroCreatorBits.push(String(mat.meta.release_year));
+    if (mat.status === "dropped" && mat.meta?.dropped_at) {
+      heroCreatorBits.push(`Dropped ${formatNiceDate(mat.meta.dropped_at)}`);
+    }
     if (heroCreatorBits.length > 0) {
       const c = document.createElement("div");
       c.className = "lib-card-creator";
@@ -2348,6 +2600,8 @@ export function initLibrary({
       `${stats.watchedCount} / ${stats.totalEps} ep`,
     ];
     if (stats.totalMin > 0) sumParts.push(formatDuration(stats.totalMin));
+    const commText = formatCommunityRating(mat.meta?.community_rating);
+    if (commText) sumParts.push(`Community ${commText}`);
     summaryLine.textContent = sumParts.join(" · ");
     headerCard.appendChild(summaryLine);
 
@@ -2376,7 +2630,7 @@ export function initLibrary({
 
     root.appendChild(headerCard);
 
-    // Add season / episodes card (Quick add vs Add manually)
+    // Add season / episodes card (Quick add vs Manual)
     const addCard = document.createElement("div");
     addCard.className = "surface-card form-surface section-block";
     addCard.id = "series-add-card";
@@ -2594,6 +2848,32 @@ export function initLibrary({
       row2.appendChild(dWrap);
       mForm.appendChild(row2);
 
+      const row3 = document.createElement("div");
+      row3.className = "two-col";
+      const dirWrap = document.createElement("div");
+      dirWrap.className = "field-stack";
+      dirWrap.innerHTML = `<label class="field-label" for="ma-dir">Director(s) (opt.)</label>`;
+      const dirIn = document.createElement("input");
+      dirIn.id = "ma-dir";
+      dirIn.type = "text";
+      dirIn.className = "bare-input";
+      dirIn.placeholder = "e.g. Vince Gilligan";
+      dirWrap.appendChild(dirIn);
+
+      const wrWrap = document.createElement("div");
+      wrWrap.className = "field-stack";
+      wrWrap.innerHTML = `<label class="field-label" for="ma-wr">Writer(s) (opt.)</label>`;
+      const wrIn = document.createElement("input");
+      wrIn.id = "ma-wr";
+      wrIn.type = "text";
+      wrIn.className = "bare-input";
+      wrIn.placeholder = "e.g. Peter Gould";
+      wrWrap.appendChild(wrIn);
+
+      row3.appendChild(dirWrap);
+      row3.appendChild(wrWrap);
+      mForm.appendChild(row3);
+
       const submitBtn = document.createElement("button");
       submitBtn.type = "submit";
       submitBtn.className = "btn btn-primary";
@@ -2607,6 +2887,8 @@ export function initLibrary({
         const epTitle = tIn.value.trim() || null;
         const durRaw = dIn.value.trim();
         const dur = durRaw === "" ? null : Number(durRaw);
+        const epDir = dirIn.value.trim();
+        const epWr = wrIn.value.trim();
 
         submitBtn.disabled = true;
         try {
@@ -2619,16 +2901,24 @@ export function initLibrary({
             return;
           }
 
-          const { error } = await sb.from("episodes").insert({
-            material_id: mat.id,
-            season_id: season.id,
-            episode_number: epNum,
-            title: epTitle,
-            duration_min: dur,
-          });
+          const { data: epData, error } = await sb
+            .from("episodes")
+            .insert({
+              material_id: mat.id,
+              season_id: season.id,
+              episode_number: epNum,
+              title: epTitle,
+              duration_min: dur,
+            })
+            .select()
+            .single();
           if (error) {
             showToast(error.message, "error");
             return;
+          }
+
+          if (epData && (epDir || epWr)) {
+            await saveEpisodeCredits(mat, epData.id, { director: epDir, writer: epWr });
           }
 
           libState.manualSeasonNumber = sNum;
@@ -2737,6 +3027,8 @@ export function initLibrary({
         epList.className = "episode-list";
 
         for (const ep of eps) {
+          const epCred = epCreditsMap[ep.id] || {};
+
           if (libState.editingEpisodeId === ep.id) {
             const editRow = document.createElement("form");
             editRow.className = "episode-edit-row";
@@ -2758,6 +3050,18 @@ export function initLibrary({
             dIn.placeholder = "min";
             dIn.value = ep.duration_min ?? "";
 
+            const dirIn = document.createElement("input");
+            dirIn.type = "text";
+            dirIn.className = "bare-input compact-input";
+            dirIn.placeholder = "Director(s) (opt.)";
+            dirIn.value = epCred.director || "";
+
+            const wrIn = document.createElement("input");
+            wrIn.type = "text";
+            wrIn.className = "bare-input compact-input";
+            wrIn.placeholder = "Writer(s) (opt.)";
+            wrIn.value = epCred.writer || "";
+
             const saveEpBtn = document.createElement("button");
             saveEpBtn.type = "submit";
             saveEpBtn.className = "mini-action-btn primary";
@@ -2775,6 +3079,8 @@ export function initLibrary({
             editRow.appendChild(epTag);
             editRow.appendChild(tIn);
             editRow.appendChild(dIn);
+            editRow.appendChild(dirIn);
+            editRow.appendChild(wrIn);
             editRow.appendChild(saveEpBtn);
             editRow.appendChild(cancelBtn);
 
@@ -2790,6 +3096,12 @@ export function initLibrary({
                 .eq("id", ep.id);
               if (error) {
                 showToast(error.message, "error");
+                return;
+              }
+              try {
+                await saveEpisodeCredits(mat, ep.id, { director: dirIn.value, writer: wrIn.value });
+              } catch (credErr) {
+                showToast(credErr.message || "Could not save credits", "error");
                 return;
               }
               libState.editingEpisodeId = null;
@@ -2817,7 +3129,10 @@ export function initLibrary({
           epName.textContent = ep.title || `Episode ${ep.episode_number}`;
           const epDur = document.createElement("span");
           epDur.className = "episode-meta";
-          epDur.textContent = ep.duration_min != null ? `${ep.duration_min} min` : "No duration";
+          const epMetaBits = [ep.duration_min != null ? `${ep.duration_min} min` : "No duration"];
+          if (epCred.director) epMetaBits.push(`Dir: ${epCred.director}`);
+          if (epCred.writer) epMetaBits.push(`Wr: ${epCred.writer}`);
+          epDur.textContent = epMetaBits.join(" · ");
           epText.appendChild(epName);
           epText.appendChild(epDur);
           left.appendChild(epNum);
@@ -2863,6 +3178,11 @@ export function initLibrary({
             if (error) {
               showToast(error.message, "error");
               return;
+            }
+            if (epCreditsMap[ep.id]) {
+              try {
+                await saveEpisodeCredits(mat, ep.id, { director: "", writer: "" });
+              } catch (_) {}
             }
             await onDataChanged();
             showToast("Episode deleted", "success");
@@ -3275,7 +3595,6 @@ export function initLibrary({
     headerCard.appendChild(heroActions);
     root.appendChild(headerCard);
 
-    // Stages section
     const listSection = document.createElement("div");
     listSection.className = "section-block";
 
@@ -3402,7 +3721,6 @@ export function initLibrary({
     listSection.appendChild(listWrap);
     root.appendChild(listSection);
 
-    // Direct project logs (without a stage)
     const directLogs = sortedLogs.filter((e) => !e.stage_id);
     if (directLogs.length > 0) {
       const directMin = directLogs.reduce((s, e) => s + (Number(e.details?.duration_min) || 0), 0);
